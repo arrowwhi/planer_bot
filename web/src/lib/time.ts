@@ -61,6 +61,16 @@ export function addDays(date: string, days: number): string {
 /** Сколько дней от `from` до `to`. */
 export const daysBetween = (from: string, to: string) => Math.round((utc(to) - utc(from)) / 86_400_000)
 
+/** Границы суток в поясе: начало этого дня и начало следующего. */
+export const dayBounds = (date: string, tz: string): [number, number] => [
+  fromZoned(date, '00:00', tz),
+  fromZoned(addDays(date, 1), '00:00', tz),
+]
+
+/** Сколько целых секунд интервала попадает в границы. */
+export const secondsWithin = (start: number, end: number, [from, to]: readonly [number, number]) =>
+  Math.max(0, Math.floor((Math.min(end, to) - Math.max(start, from)) / 1000))
+
 /** День недели: 1 — понедельник, 7 — воскресенье. */
 export const weekday = (date: string) => new Date(utc(date)).getUTCDay() || 7
 

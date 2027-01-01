@@ -7,11 +7,10 @@ import { useParamsState } from '../app/navigation'
 import { useSession } from '../app/session'
 import { Arrows, Card, EmptyCard, QueryState, Screen, Section } from '../components/Screen'
 import { Chevron } from '../components/icons'
-import { totalSeconds } from '../components/NowCard'
 import { FilterBar, Tags } from '../components/rows'
 import { useNow } from '../lib/clock'
 import { duration, fullDate, tagName, weekRange, weekdayShort } from '../lib/format'
-import { addDays, isDate, timeIn, weekStart } from '../lib/time'
+import { addDays, dayBounds, isDate, secondsWithin, timeIn, weekStart } from '../lib/time'
 
 export function JournalScreen() {
   const { today } = useSession()
@@ -52,6 +51,17 @@ export function JournalScreen() {
   )
 }
 
+type Bounds = readonly [number, number]
+
+/** Время занятия за день: сумма с сервера плюс то, что таймер натикал после ответа. */
+function liveSeconds({ segments, total_seconds }: Activity, now: number, bounds: Bounds): number {
+  const running = segments.find((s) => s.ended_at === null)
+  if (!running) return total_seconds
+  const start = Date.parse(running.started_at)
+  const answered = start + running.seconds * 1000
+  return total_seconds + Math.max(0, secondsWithin(start, now, bounds) - secondsWithin(start, answered, bounds))
+}
+
 interface DayProps {
   date: string
   controls: ReactNode
@@ -61,10 +71,15 @@ interface DayProps {
 }
 
 function DayJournal({ date, controls, tag, onTag }: DayProps) {
-  const { today } = useSession()
+  const { today, tz } = useSession()
+  const now = useNow(60_000)
   const query = useQuery(journalDayQuery(date, tag, date === today))
   const journal = query.data
-  const total = journal?.total_seconds
+  const bounds = dayBounds(date, tz)
+  const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0)
+  const total = sum(journal?.activities.map((a) => liveSeconds(a, now, bounds)) ?? [])
+  // Сервер отдаёт теги всего дня и при фильтре, а total_seconds — только отфильтрованное.
+  const tagsTotal = sum(journal?.by_tag.map((t) => t.seconds) ?? [])
   return (
     <Screen title="Журнал" subtitle={[fullDate(date), total ? duration(total) : ''].filter(Boolean).join(' · ')}>
       {controls}
@@ -78,7 +93,7 @@ function DayJournal({ date, controls, tag, onTag }: DayProps) {
               title="Время по тегам"
               hint="Нажатие на тег фильтрует журнал. Занятие с двумя тегами считается в каждом из них"
             >
-              <TagBars items={journal.by_tag} total={journal.total_seconds} onTag={onTag} />
+              <TagBars items={journal.by_tag} total={tagsTotal} selected={tag} onTag={onTag} />
             </Section>
           )}
           <Section
@@ -92,7 +107,7 @@ function DayJournal({ date, controls, tag, onTag }: DayProps) {
             {journal.activities.length ? (
               <Card>
                 {journal.activities.map((a) => (
-                  <JournalActivity key={a.id} activity={a} onTag={onTag} />
+                  <JournalActivity key={a.id} activity={a} now={now} bounds={bounds} onTag={onTag} />
                 ))}
               </Card>
             ) : (
@@ -105,15 +120,22 @@ function DayJournal({ date, controls, tag, onTag }: DayProps) {
   )
 }
 
-function JournalActivity({ activity, onTag }: { activity: Activity; onTag: (tag: string) => void }) {
-  const now = useNow(60_000)
+interface ActivityProps {
+  activity: Activity
+  now: number
+  /** Границы показанных суток. */
+  bounds: Bounds
+  onTag: (tag: string) => void
+}
+
+function JournalActivity({ activity, now, bounds, onTag }: ActivityProps) {
   const { title, tags, state, recurring_id, segments } = activity
   const running = state === 'running' && segments.some((s) => s.ended_at === null)
   return (
     <article className="journal-item" aria-label={title}>
       <div className="journal-item-head">
         <strong>{title}</strong>
-        <strong>{duration(totalSeconds(activity, now))}</strong>
+        <strong>{duration(liveSeconds(activity, now, bounds))}</strong>
       </div>
       <div className="journal-item-tags">
         {tags.length ? <Tags tags={tags} onTag={onTag} /> : <span>без тега</span>}
@@ -122,18 +144,19 @@ function JournalActivity({ activity, onTag }: { activity: Activity; onTag: (tag:
       </div>
       <div>
         {segments.map((s) => (
-          <SegmentLink key={s.id} segment={s} now={now} />
+          <SegmentLink key={s.id} segment={s} now={now} bounds={bounds} />
         ))}
       </div>
     </article>
   )
 }
 
-function SegmentLink({ segment: s, now }: { segment: Segment; now: number }) {
+/** Границы времени — настоящие, а длительность — часть отрезка, попавшая в этот день. */
+function SegmentLink({ segment: s, now, bounds }: { segment: Segment; now: number; bounds: Bounds }) {
   const { tz } = useSession()
   const start = Date.parse(s.started_at)
   const end = s.ended_at && Date.parse(s.ended_at)
-  const seconds = end ? s.seconds : (now - start) / 1000
+  const seconds = secondsWithin(start, end || now, bounds)
   return (
     <Link to={`/segment/${s.activity_id}/${s.id}`} className="segment">
       <span className="segment-main">
@@ -202,11 +225,13 @@ const Bar = ({ share }: { share: number }) => (
 interface TagBarsProps {
   items: TagTime[]
   total: number
+  /** Тег, по которому отфильтрован журнал. */
+  selected?: string
   /** Без обработчика строки не нажимаются: у недели нет фильтра по тегу. */
-  onTag?: (tag: string) => void
+  onTag?: (tag: string | undefined) => void
 }
 
-function TagBars({ items, total, onTag }: TagBarsProps) {
+function TagBars({ items, total, selected, onTag }: TagBarsProps) {
   return (
     <Card className="tag-bars">
       {items.map(({ tag, seconds }) => {
@@ -219,7 +244,13 @@ function TagBars({ items, total, onTag }: TagBarsProps) {
           </>
         )
         return onTag ? (
-          <button key={tag ?? ''} type="button" className="tag-bar" onClick={() => onTag(tag ?? '')}>
+          <button
+            key={tag ?? ''}
+            type="button"
+            className="tag-bar"
+            aria-pressed={selected === (tag ?? '')}
+            onClick={() => onTag(selected === (tag ?? '') ? undefined : (tag ?? ''))}
+          >
             {content}
           </button>
         ) : (

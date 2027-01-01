@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   addDays,
   addMinutes,
+  dayBounds,
   daysBetween,
   fromLocalInput,
   fromZoned,
   isDate,
   offsetMinutes,
+  secondsWithin,
   toLocalInput,
   weekStart,
   weekday,
@@ -46,6 +48,16 @@ describe('даты и пояса', () => {
     expect(weekday('2027-01-03')).toBe(7)
     expect(weekStart('2027-01-03')).toBe('2026-12-28')
     expect(weekStart('2026-12-28')).toBe('2026-12-28')
+  })
+
+  it('считает часть интервала внутри суток пояса', () => {
+    const bounds = dayBounds('2026-12-31', MSK)
+    const start = fromZoned('2026-12-31', '23:00', MSK)
+    expect(secondsWithin(start, start + 2 * 3600_000, bounds)).toBe(3600)
+    expect(secondsWithin(bounds[1], bounds[1] + 1000, bounds)).toBe(0)
+    // В день перевода часов вперёд — 23 часа.
+    const [from, to] = dayBounds('2026-03-29', 'Europe/Berlin')
+    expect(to - from).toBe(23 * 3600_000)
   })
 
   it('прибавляет минуты с переходом через полночь', () => {

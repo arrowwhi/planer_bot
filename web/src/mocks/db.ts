@@ -18,7 +18,7 @@ import type {
   Task,
   TaskPatch,
 } from '../api/types'
-import { addDays, dateIn, daysBetween, weekStart, weekday } from '../lib/time'
+import { addDays, dateIn, dayBounds, daysBetween, secondsWithin, weekStart, weekday } from '../lib/time'
 import { remainder } from '../lib/overlap'
 import { seed } from './seed'
 
@@ -655,22 +655,25 @@ export class Db {
     return [...seconds].map(([tag, s]) => ({ tag, seconds: s })).sort((a, b) => b.seconds - a.seconds)
   }
 
+  /** Отрезок через полночь входит в оба дня; время занятий и тегов обрезается по суткам. */
   journalDay(date: string, tag?: string): JournalDay {
-    const activities = this.activities
+    const bounds = dayBounds(date, this.settings.timezone)
+    const within = (s: SegmentRow) => secondsWithin(s.start, s.end ?? this.now(), bounds)
+    const all = this.activities
       .map((a) => {
-        const view = this.activityView(a)
-        const segments = view.segments.filter((s) => this.dateOf(Date.parse(s.started_at)) === date)
-        return { ...view, segments, total_seconds: sum(segments.map((s) => s.seconds)) }
+        const rows = this.segmentsOf(a.id).filter((s) => within(s) > 0 || this.dateOf(s.start) === date)
+        const segments = rows.map((s) => this.segmentView(s))
+        return { ...this.activityView(a), segments, total_seconds: sum(rows.map(within)) }
       })
       .filter((a) => a.segments.length)
-      .filter((a) => tag === undefined || (tag ? a.tags.includes(tag) : !a.tags.length))
       .sort((a, b) => b.segments.at(-1)!.started_at.localeCompare(a.segments.at(-1)!.started_at))
+    const activities = all.filter((a) => tag === undefined || (tag ? a.tags.includes(tag) : !a.tags.length))
     return {
       date,
       total_seconds: sum(activities.map((a) => a.total_seconds)),
-      by_tag: this.byTag(activities),
-      // total_seconds занятия — сумма по всем дням, а не только по этому.
-      activities: activities.map((a) => ({ ...a, total_seconds: this.activityView(this.activity(a.id)).total_seconds })),
+      // Теги считаются по всему дню, фильтр на них не влияет.
+      by_tag: this.byTag(all),
+      activities,
     }
   }
 

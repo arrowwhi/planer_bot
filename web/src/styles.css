@@ -1215,6 +1215,11 @@ textarea.input {
   font-weight: 500;
 }
 
+.tag-bar[aria-pressed='true'] b {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .tag-bar-text span {
   color: var(--muted);
 }
