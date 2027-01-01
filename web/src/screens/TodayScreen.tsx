@@ -24,7 +24,7 @@ function activityLink(activity: Activity): string | undefined {
 
 export function TodayScreen() {
   const { today, current } = useSession()
-  const { banner } = useUi()
+  const ui = useUi()
   const [params, update] = useParamsState()
   const dateParam = params.get('date')
   const date = isDate(dateParam) ? dateParam : today
@@ -35,6 +35,9 @@ export function TodayScreen() {
   const setTag = (next: string | undefined) => update({ tag: next })
   const go = (next: string) => update({ date: next === today ? undefined : next })
 
+  // Плашка подхода показывается на том дне, где его отметили, остальные — только на сегодняшнем.
+  const bannerDate = ui.banner?.kind === 'entry' ? ui.banner.entry.date : today
+  const banner = bannerDate === date ? ui.banner : null
   // Занятие из плашки не повторяем в списке под ней.
   const bannerActivity = banner && banner.kind !== 'entry' ? banner.activity.id : null
   const paused = day?.paused.filter((a) => a.id !== bannerActivity) ?? []
@@ -64,7 +67,7 @@ export function TodayScreen() {
           Начать занятие
         </Link>
       )}
-      {isToday && banner && <BannerCard banner={banner} />}
+      {banner && <BannerCard banner={banner} />}
       {!day ? (
         <QueryState error={query.error} onRetry={() => void query.refetch()} />
       ) : (

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { errorText } from '../api/client'
 import type { Activity, RecurringEntry } from '../api/types'
 
@@ -24,9 +24,11 @@ export const activityBanner = (activity: Activity): Banner => ({
 interface Ui {
   toast: Toast | null
   banner: Banner | null
-  setBanner(banner: Banner | null): void
+  setBanner: Dispatch<SetStateAction<Banner | null>>
   showToast(text: string, undo?: () => void): void
   showError(error: unknown): void
+  /** Второстепенное сообщение: не закрывает тост с кнопкой «Отменить». */
+  showNotice(text: string): void
   hideToast(): void
 }
 
@@ -41,6 +43,11 @@ export function UiProvider({ children }: { children: ReactNode }) {
     nextId.current += 1
     setToast({ id: nextId.current, text, undo })
   }, [])
+  const showNotice = useCallback((text: string) => {
+    nextId.current += 1
+    const id = nextId.current
+    setToast((shown) => (shown?.undo ? shown : { id, text }))
+  }, [])
   const showError = useCallback((error: unknown) => showToast(errorText(error)), [showToast])
   const hideToast = useCallback(() => setToast(null), [])
 
@@ -51,8 +58,8 @@ export function UiProvider({ children }: { children: ReactNode }) {
   }, [toast, hideToast])
 
   const value = useMemo(
-    () => ({ toast, banner, setBanner, showToast, showError, hideToast }),
-    [toast, banner, showToast, showError, hideToast],
+    () => ({ toast, banner, setBanner, showToast, showError, showNotice, hideToast }),
+    [toast, banner, showToast, showError, showNotice, hideToast],
   )
   return <UiContext value={value}>{children}</UiContext>
 }

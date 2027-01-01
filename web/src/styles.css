@@ -355,6 +355,20 @@ button:disabled {
   line-height: 18px;
 }
 
+.save-error,
+.screen-title p.save-error {
+  margin: 6px 4px 0;
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.save-error button {
+  padding: 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .hint.warn {
   color: var(--warn);
 }
@@ -962,6 +976,15 @@ textarea.input {
 .field-row .row-main {
   flex: 1 1 0;
   padding-right: 4px;
+}
+
+.field-row[aria-disabled='true'] .row-title,
+.field-row[aria-disabled='true'] .field-value {
+  opacity: 0.5;
+}
+
+.field-row[aria-disabled='true'] .field-value {
+  padding-right: 10px;
 }
 
 .field-value {

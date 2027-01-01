@@ -67,6 +67,20 @@ describe('занятия', () => {
     expect(activity('Полить цветы').state).toBe('running')
   })
 
+  it('занятие из «Раньше» начинается с прежними тегами, а новое — без тегов', async () => {
+    const user = openApp('/start')
+    await user.type(await screen.findByLabelText('Найти или вписать новое'), 'Презент')
+    const past = within(await region('Раньше'))
+    await user.click(await past.findByRole('button', { name: 'Презентация' }))
+    await nowCard('Презентация')
+    expect(activity('Презентация').tags).toEqual(['работа'])
+
+    await user.click(await screen.findByRole('link', { name: 'Начать другое занятие' }))
+    await user.type(await screen.findByLabelText('Найти или вписать новое'), 'Полить цветы{Enter}')
+    await nowCard('Полить цветы')
+    expect(activity('Полить цветы').tags).toEqual([])
+  })
+
   it('комментарий на плашке паузы сохраняется в отрезке', async () => {
     const user = openApp()
     await user.click((await nowCard('Отчёт за квартал')).getByRole('button', { name: 'Пауза' }))
@@ -116,6 +130,38 @@ describe('список дня', () => {
     await user.click(await button('Отменить'))
     expect(await list.findByText('сегодня 1 подход · 25м')).toBeVisible()
     expect(screen.queryByText('Подход отмечен')).not.toBeInTheDocument()
+  })
+
+  it('подход, отмеченный на другом дне, отменяется там же и не всплывает на «Сегодня»', async () => {
+    const user = openApp('/?date=2026-12-29')
+    await user.click(await button('Отметить подход: Зарядка'))
+    const banner = await bannerCard('Зарядка')
+    expect(await banner.findByText('1 подход')).toBeVisible()
+    expect(db.checks.at(-1)!.date).toBe('2026-12-29')
+    const count = db.checks.length
+
+    await user.click(await button('Вернуться к сегодня'))
+    await screen.findByRole('heading', { name: 'Сегодня' })
+    await region('Регулярные')
+    expect(screen.queryByText('Подход отмечен')).not.toBeInTheDocument()
+
+    await user.click(await button('Предыдущий день'))
+    await user.click(await button('Предыдущий день'))
+    await user.click((await bannerCard('Зарядка')).getByRole('button', { name: 'Отменить отметку' }))
+    await waitFor(() => expect(db.checks).toHaveLength(count - 1))
+    await waitFor(() => expect(screen.queryByText('Подход отмечен')).not.toBeInTheDocument())
+  })
+
+  it('сбой обновления после галочки не выглядит как сбой отметки', async () => {
+    const user = openApp()
+    const check = await button('Отметить подход: Зарядка')
+    server.use(http.get('*/api/v1/days/:date', () => HttpResponse.error()))
+    await user.click(check)
+    expect(await screen.findByText('Подход «Зарядка» отмечен')).toBeVisible()
+    expect(screen.queryByText(/Попробуй ещё раз/)).not.toBeInTheDocument()
+    expect(sentTo('POST', /entries$/)).toHaveLength(1)
+    await user.click(await button('Отменить'))
+    await waitFor(() => expect(sentTo('DELETE', /entries/)).toHaveLength(1))
   })
 
   it('нажатие на тег фильтрует список, крестик снимает фильтр', async () => {

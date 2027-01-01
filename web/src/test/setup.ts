@@ -21,9 +21,9 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.useRealTimers()
   // Автосохранение при размонтировании не должно попасть в данные следующего теста.
+  server.resetHandlers()
   await flushSaves()
   cleanup()
-  server.resetHandlers()
 })
 
 afterAll(() => server.close())

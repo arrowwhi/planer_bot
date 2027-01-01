@@ -1,3 +1,5 @@
+import { useQuery } from '@tanstack/react-query'
+import { dayQuery } from '../api/queries'
 import { lastSegment, useActions } from '../app/actions'
 import { useSession } from '../app/session'
 import { useUi, type Banner } from '../app/ui'
@@ -12,13 +14,15 @@ const PLACEHOLDER = 'Комментарий к подходу. Необязат�
 /** Плашка с полем комментария после паузы, завершения или галочки регулярного дела. */
 export function BannerCard({ banner }: { banner: Banner }) {
   const { setBanner } = useUi()
-  const { day } = useSession()
+  const { today } = useSession()
+  const date = banner.kind === 'entry' ? banner.entry.date : today
+  const day = useQuery(dayQuery(date === today ? 'today' : date)).data
   const actions = useActions()
 
-  const todayText = (recurringId: string) => {
+  const countText = (recurringId: string) => {
     const row = day?.recurring.find((r) => r.recurring.id === recurringId)
     if (!row?.entries_count) return null
-    return [`сегодня ${sessions(row.entries_count)}`, row.seconds > 0 && duration(row.seconds)].filter(Boolean).join(', ')
+    return [`${date === today ? 'сегодня ' : ''}${sessions(row.entries_count)}`, row.seconds > 0 && duration(row.seconds)].filter(Boolean).join(', ')
   }
 
   const view = describe(banner)
@@ -45,10 +49,11 @@ export function BannerCard({ banner }: { banner: Banner }) {
       return {
         label: 'Подход отмечен',
         title: b.title,
-        details: [todayText(recurringId)],
+        details: [countText(recurringId)],
         comment: (
           <CommentField
             key={entry.id}
+            owner={`entry:${entry.id}`}
             className="banner-comment"
             label="Комментарий к подходу"
             placeholder={PLACEHOLDER}
@@ -68,7 +73,7 @@ export function BannerCard({ banner }: { banner: Banner }) {
     const paused = kind === 'paused'
     const segment = lastSegment(activity)
     const total = activity.recurring_id
-      ? todayText(activity.recurring_id)
+      ? countText(activity.recurring_id)
       : `всего ${duration(totalSeconds(activity, serverNow()))}`
     return {
       warn: paused,
@@ -78,6 +83,7 @@ export function BannerCard({ banner }: { banner: Banner }) {
       comment: segment && (
         <CommentField
           key={segment.id}
+          owner={`segment:${segment.id}`}
           className="banner-comment"
           label="Комментарий к подходу"
           placeholder={PLACEHOLDER}

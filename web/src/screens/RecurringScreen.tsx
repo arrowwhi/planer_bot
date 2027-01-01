@@ -49,7 +49,7 @@ export function RecurringScreen() {
   }
   return (
     <Screen
-      titleField={<TitleField initial={recurring?.title ?? ''} autoFocus={isNew} onSave={saveTitle} />}
+      titleField={<TitleField owner={`recurring:${id}`} initial={recurring?.title ?? ''} autoFocus={isNew} onSave={saveTitle} />}
       subtitle={`регулярное дело · ${isNew ? 'введи название, остальное появится' : 'название правится в поле'}`}
     >
       {recurring && <RecurringForm recurring={recurring} />}
@@ -98,9 +98,10 @@ function RecurringForm({ recurring }: { recurring: Recurring }) {
         hint="Придёт сообщением в Telegram. Действует на все дни этого дела"
         onChange={(body) => void patch(body)}
       />
-      <TagsSection tags={recurring.tags} onSave={(tags) => actions.saveRecurring(id, { tags })} />
+      <TagsSection owner={`recurring:${id}`} tags={recurring.tags} onSave={(tags) => actions.saveRecurring(id, { tags })} />
       <Section title="Заметка" hint="Первая строка заметки видна в плашке «Сейчас», пока идёт занятие">
         <CommentField
+          owner={`recurring:${id}`}
           className="note-field"
           label="Заметка"
           placeholder="Что взять, на чём остановился"

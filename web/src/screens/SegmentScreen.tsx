@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'react-router-dom'
 import { api, unwrap } from '../api/client'
 import { activityQuery } from '../api/queries'
@@ -40,6 +40,7 @@ export function SegmentScreen() {
 function SegmentForm({ activity, segment }: { activity: Activity; segment: Segment }) {
   const { tz, today } = useSession()
   const { showToast } = useUi()
+  const client = useQueryClient()
   const actions = useActions()
   const goBack = useGoBack()
   const { attempt, dialog } = useOverlapGuard()
@@ -49,9 +50,11 @@ function SegmentForm({ activity, segment }: { activity: Activity; segment: Segme
   const running = end === null
 
   const patch = (body: SegmentPatch) =>
-    attempt((on_overlap) =>
-      unwrap(api.PATCH('/segments/{id}', { params: { path: { id: segment.id }, query: { on_overlap } }, body })),
-    )
+    attempt(async (on_overlap) => {
+      const params = { path: { id: segment.id }, query: { on_overlap } }
+      const { activity: updated } = await unwrap(api.PATCH('/segments/{id}', { params, body }))
+      actions.applyActivity(updated)
+    })
   const setStart = (value: string) => patch({ started_at: new Date(fromLocalInput(value, tz)).toISOString() })
   const setEnd = (value: string) => patch({ ended_at: new Date(fromLocalInput(value, tz)).toISOString() })
   const endPicker = {
@@ -62,17 +65,21 @@ function SegmentForm({ activity, segment }: { activity: Activity; segment: Segme
   } as const
 
   const remove = async () => {
+    let deleted = segment
     // Ручки восстановления отрезка нет: отмена создаёт такой же заново.
     const restore = () =>
       actions.run(() =>
         unwrap(
           api.POST('/activities/{id}/segments', {
             params: { path: { id: activity.id } },
-            body: { started_at: segment.started_at, ended_at: segment.ended_at!, comment: segment.comment },
+            body: { started_at: deleted.started_at, ended_at: deleted.ended_at!, comment: deleted.comment },
           }),
         ),
       )
     const done = await actions.run(async () => {
+      // К этому моменту поля дописаны, и в кэше лежит отрезок с последним комментарием.
+      const fresh = client.getQueryData(activityQuery(activity.id).queryKey)
+      deleted = fresh?.segments.find((s) => s.id === segment.id) ?? segment
       await unwrap(api.DELETE('/segments/{id}', { params: { path: { id: segment.id } } }))
       goBack()
     })
@@ -127,6 +134,7 @@ function SegmentForm({ activity, segment }: { activity: Activity; segment: Segme
       <Section title="Комментарий">
         <CommentField
           key={segment.id}
+          owner={`segment:${segment.id}`}
           initial={segment.comment ?? ''}
           placeholder="Комментарий к подходу"
           onSave={(text) => actions.saveSegmentComment(segment.id, text)}

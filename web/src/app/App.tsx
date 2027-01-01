@@ -18,14 +18,14 @@ import { UiProvider, useUi } from './ui'
 const isClientError = (error: unknown) => error instanceof ApiError && error.status < 500
 
 function DataProvider({ children }: { children: ReactNode }) {
-  const { showError } = useUi()
+  const { showNotice } = useUi()
   const [client] = useState(
     () =>
       new QueryClient({
         queryCache: new QueryCache({
           // Первую загрузку с ошибкой показывает сам экран, неудачное обновление — тост.
-          onError: (error, query) => {
-            if (query.state.data !== undefined) showError(error)
+          onError: (_error, query) => {
+            if (query.state.data !== undefined) showNotice('Не получилось обновить данные, показаны прежние')
           },
         }),
         defaultOptions: {

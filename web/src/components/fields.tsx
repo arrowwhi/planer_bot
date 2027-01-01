@@ -1,8 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { errorText, isRefusal } from '../api/client'
 import { tagsQuery } from '../api/queries'
 import type { RemindMinutes, TaskPatch } from '../api/types'
 import { useSession } from '../app/session'
+import { useUi } from '../app/ui'
 import { useAutosave } from '../lib/autosave'
 import { minutesLabel, parseTags } from '../lib/format'
 import { Chevron, CrossIcon } from './icons'
@@ -102,19 +104,21 @@ interface FieldRowProps {
   /** Убрать значение; вместо шеврона показывается крестик. */
   onClear?: () => void
   clearLabel?: string
+  /** Значение задать нельзя; причина — в `note`. */
+  disabled?: boolean
   children?: ReactNode
 }
 
 /** Строка формы: слева подпись, справа значение. Поле выбора передаётся в children. */
-export function FieldRow({ title, note, value, onClear, clearLabel, children }: FieldRowProps) {
+export function FieldRow({ title, note, value, onClear, clearLabel, disabled, children }: FieldRowProps) {
   return (
-    <div className="field-row">
+    <div className="field-row" {...(disabled && { role: 'group', 'aria-label': title, 'aria-disabled': true })}>
       <div className="row-main">
         <div className="row-title">{title}</div>
         {note && <div className="row-note">{note}</div>}
       </div>
       <span className="field-value">{value}</span>
-      {!onClear && <Chevron />}
+      {!onClear && !disabled && <Chevron />}
       {children}
       {onClear && (
         <button type="button" className="clear" aria-label={clearLabel} onClick={onClear}>
@@ -152,10 +156,18 @@ interface RemindProps {
   time: string | null
   effective: number | null | undefined
   hint: string
+  /** Почему напоминание недоступно. */
+  disabledHint?: string
   onChange: (patch: Pick<TaskPatch, 'remind_mode' | 'remind_minutes'>) => void
 }
 
-export function RemindSection({ time, effective, hint, onChange }: RemindProps) {
+export function RemindSection({
+  time,
+  effective,
+  hint,
+  disabledHint = 'Напоминать не от чего: задай время, и варианты станут доступны',
+  onChange,
+}: RemindProps) {
   const { settings } = useSession()
   const disabled = !time
   const choose = (minutes: RemindMinutes | null) => {
@@ -168,7 +180,7 @@ export function RemindSection({ time, effective, hint, onChange }: RemindProps) 
       title="Напомнить заранее"
       hint={
         disabled ? (
-          <span className="warn">Напоминать не от чего: задай время, и варианты станут доступны</span>
+          <span className="warn">{disabledHint}</span>
         ) : (
           hint
         )
@@ -192,12 +204,48 @@ export function RemindSection({ time, effective, hint, onChange }: RemindProps) 
   )
 }
 
+/** Автосохранение поля: пока оно на экране, сбой виден под ним, после ухода — в тосте. */
+function useSavedField(id: string, initial: string, save: (text: string) => Promise<unknown>) {
+  const { showToast } = useUi()
+  return useAutosave({
+    id,
+    initial,
+    save,
+    isFinal: isRefusal,
+    onHiddenError: (error, willRetry) =>
+      showToast(
+        willRetry
+          ? 'Текст ещё не сохранён. Он вернётся в поле и отправится при следующем действии'
+          : `Текст не сохранён. ${errorText(error)}`,
+      ),
+  })
+}
+
+function SaveError({ field }: { field: ReturnType<typeof useSavedField> }) {
+  if (!field.error) return null
+  return (
+    <p className="save-error" role="alert">
+      Не сохранено. {errorText(field.error)}{' '}
+      <button type="button" onClick={() => void field.flush()}>
+        Сохранить
+      </button>
+    </p>
+  )
+}
+
 const TAG_SUGGESTIONS = 6
 
+interface TagsSectionProps {
+  /** Чьи это теги, например `task:<id>`. */
+  owner: string
+  tags: string[]
+  onSave: (tags: string[]) => Promise<unknown>
+}
+
 /** Теги через пробел; сохраняются сами. */
-export function TagsSection({ tags, onSave }: { tags: string[]; onSave: (tags: string[]) => Promise<unknown> }) {
+export function TagsSection({ owner, tags, onSave }: TagsSectionProps) {
   const known = useQuery(tagsQuery).data ?? []
-  const field = useAutosave(tags.join(' '), (text) => onSave(parseTags(text)))
+  const field = useSavedField(`${owner}:tags`, tags.join(' '), (text) => onSave(parseTags(text)))
   const current = parseTags(field.value)
   const toggle = (tag: string) => {
     field.change((current.includes(tag) ? current.filter((t) => t !== tag) : [...current, tag]).join(' '))
@@ -212,8 +260,9 @@ export function TagsSection({ tags, onSave }: { tags: string[]; onSave: (tags: s
         autoCapitalize="none"
         value={field.value}
         onChange={(e) => field.change(e.target.value)}
-        onBlur={() => void field.flush()}
+        {...field.focus}
       />
+      <SaveError field={field} />
       {known.length > 0 && (
         <div className="known-tags">
           <span>Уже есть:</span>
@@ -235,36 +284,43 @@ export function TagsSection({ tags, onSave }: { tags: string[]; onSave: (tags: s
 }
 
 interface TitleFieldProps {
+  /** Чьё это название, например `task:<id>`. */
+  owner: string
   initial: string
   autoFocus?: boolean
   onSave: (title: string) => Promise<unknown>
 }
 
 /** Название, которое правится прямо в поле. Пустое не сохраняется. */
-export function TitleField({ initial, autoFocus, onSave }: TitleFieldProps) {
-  const field = useAutosave(initial, async (text) => {
+export function TitleField({ owner, initial, autoFocus, onSave }: TitleFieldProps) {
+  const field = useSavedField(`${owner}:title`, initial, async (text) => {
     const title = text.trim()
     if (title) await onSave(title)
   })
   return (
-    <input
-      className="input"
-      aria-label="Название"
-      placeholder="Название"
-      maxLength={200}
-      autoFocus={autoFocus}
-      enterKeyHint="done"
-      value={field.value}
-      onChange={(e) => field.change(e.target.value)}
-      onBlur={() => void field.flush()}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') e.currentTarget.blur()
-      }}
-    />
+    <>
+      <input
+        className="input"
+        aria-label="Название"
+        placeholder="Название"
+        maxLength={200}
+        autoFocus={autoFocus}
+        enterKeyHint="done"
+        value={field.value}
+        onChange={(e) => field.change(e.target.value)}
+        {...field.focus}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur()
+        }}
+      />
+      <SaveError field={field} />
+    </>
   )
 }
 
 interface CommentFieldProps {
+  /** Что комментируем, например `segment:<id>`. */
+  owner: string
   initial: string
   placeholder: string
   onSave: (text: string) => Promise<unknown>
@@ -273,18 +329,29 @@ interface CommentFieldProps {
   label?: string
 }
 
-export function CommentField({ initial, placeholder, onSave, className = '', rows = 1, label = 'Комментарий' }: CommentFieldProps) {
-  const field = useAutosave(initial, onSave)
+export function CommentField({
+  owner,
+  initial,
+  placeholder,
+  onSave,
+  className = '',
+  rows = 1,
+  label = 'Комментарий',
+}: CommentFieldProps) {
+  const field = useSavedField(`${owner}:text`, initial, onSave)
   return (
-    <textarea
-      className={`input ${className}`}
-      aria-label={label}
-      placeholder={placeholder}
-      rows={rows}
-      value={field.value}
-      onChange={(e) => field.change(e.target.value)}
-      onBlur={() => void field.flush()}
-    />
+    <>
+      <textarea
+        className={`input ${className}`}
+        aria-label={label}
+        placeholder={placeholder}
+        rows={rows}
+        value={field.value}
+        onChange={(e) => field.change(e.target.value)}
+        {...field.focus}
+      />
+      <SaveError field={field} />
+    </>
   )
 }
 

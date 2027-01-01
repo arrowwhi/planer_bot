@@ -27,7 +27,8 @@ function startBody(item: SuggestionItem): ActivityStart {
     if (item.kind === 'task') return { task_id: item.id }
     if (item.kind === 'recurring') return { recurring_id: item.id }
   }
-  return { title: item.title }
+  // Занятие из «Раньше» начинается заново, но с прежними тегами.
+  return { title: item.title, tags: item.tags }
 }
 
 export function StartScreen() {
