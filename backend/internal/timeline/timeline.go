@@ -52,8 +52,8 @@ func Plan(existing []Seg, start time.Time, end *time.Time) []Change {
 		if !Overlaps(s, start, end) {
 			continue
 		}
-		before := s.Start.Before(start)                                  // есть часть до интервала
-		after := end != nil && (s.End == nil || s.End.After(*end))       // есть часть после интервала
+		before := s.Start.Before(start)                            // есть часть до интервала
+		after := end != nil && (s.End == nil || s.End.After(*end)) // есть часть после интервала
 		c := Change{Seg: s}
 		switch {
 		case before && after:
