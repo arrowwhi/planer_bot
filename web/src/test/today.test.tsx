@@ -171,7 +171,7 @@ describe('список дня', () => {
 
     await waitFor(() => expect(screen.queryByText('Оплатить интернет')).not.toBeInTheDocument())
     expect(screen.getByRole('link', { name: 'Купить подарки' })).toBeVisible()
-    expect(screen.getByText(/показано 1 из \d+/)).toBeVisible()
+    expect(screen.getByText(/показано 1 из 9/)).toBeVisible()
 
     await user.click(await button('Убрать фильтр #дом'))
     expect(await screen.findByRole('link', { name: 'Оплатить интернет' })).toBeVisible()

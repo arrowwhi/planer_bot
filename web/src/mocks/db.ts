@@ -578,7 +578,8 @@ export class Db {
       tasks: all.tasks.filter((t) => has(t.tags)),
       recurring: all.recurring.filter((r) => has(r.recurring.tags)),
     }
-    const count = (v: typeof all) => sum(Object.values(v).map((rows) => rows.length))
+    // Как в бэкенде: текущее занятие показано плашкой и строкой списка не считается.
+    const count = (v: typeof all) => v.paused.length + v.timed.length + v.tasks.length + v.recurring.length
     return {
       date,
       is_today: isToday,
