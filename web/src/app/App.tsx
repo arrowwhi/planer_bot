@@ -11,6 +11,7 @@ import { SettingsScreen } from '../screens/SettingsScreen'
 import { StartScreen } from '../screens/StartScreen'
 import { TaskScreen } from '../screens/TaskScreen'
 import { TodayScreen } from '../screens/TodayScreen'
+import { useLaunchParams } from './launch'
 import { useTelegramBack } from './navigation'
 import { SessionProvider } from './session'
 import { UiProvider, useUi } from './ui'
@@ -38,6 +39,7 @@ function DataProvider({ children }: { children: ReactNode }) {
 
 function Screens() {
   useTelegramBack()
+  if (useLaunchParams()) return <div className="app" aria-busy="true" />
   return (
     <Routes>
       <Route path="/" element={<TodayScreen />} />
