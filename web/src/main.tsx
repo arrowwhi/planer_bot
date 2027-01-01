@@ -9,14 +9,15 @@ import './styles.css'
 const TELEGRAM_TIMEOUT = 3000
 
 async function main() {
+  const root = document.getElementById('root')!
   if (import.meta.env.MODE === 'mock') {
     const { startMocks } = await import('./mocks/browser')
-    await startMocks()
+    if (!(await startMocks(root))) return
   }
   await waitForTelegram(TELEGRAM_TIMEOUT)
   initTelegram()
   initViewport()
-  createRoot(document.getElementById('root')!).render(
+  createRoot(root).render(
     <StrictMode>
       <App />
     </StrictMode>,
