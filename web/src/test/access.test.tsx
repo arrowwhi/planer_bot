@@ -45,6 +45,25 @@ it('без скрипта Telegram берёт данные для входа и�
   expect(new Set(seen)).toEqual(new Set([`tma ${INIT_DATA}`]))
 })
 
+it('после перезагрузки страницы без хэша и скрипта вход сохраняется', async () => {
+  await launch(`#tgWebAppData=${encodeURIComponent(INIT_DATA)}`)
+  const { show } = await launch('')
+  show()
+  expect(await screen.findByRole('heading', { name: 'Сегодня' })).toBeVisible()
+})
+
+it('свежие данные из адреса и скрипта важнее сохранённых и заменяют их', async () => {
+  await launch('#tgWebAppData=old')
+  const fromHash = await launch('#tgWebAppData=fresh')
+  expect(fromHash.telegram.getInitData()).toBe('fresh')
+
+  window.Telegram = { WebApp: { initData: 'newest' } }
+  fromHash.telegram.initTelegram()
+  expect(fromHash.telegram.getInitData()).toBe('newest')
+  delete window.Telegram
+  expect((await launch('')).telegram.getInitData()).toBe('newest')
+})
+
 it('подхватывает скрипт Telegram, который загрузился после отказа', async () => {
   const script = document.createElement('script')
   script.id = 'telegram-sdk'

@@ -28,22 +28,38 @@ declare global {
 
 const webApp = () => window.Telegram?.WebApp
 
-/** Старые клиенты бросают исключение на незнакомых методах — это не должно ломать приложение. */
+/** Старые клиенты бросают исключение на незнакомых методах, а браузер — на запрещённом хранилище. */
 function attempt(fn: () => void): void {
   try {
     fn()
   } catch {
-    // Метод не поддерживается этой версией Telegram.
+    // Метод не поддерживается этой версией Telegram или хранилище недоступно.
   }
 }
 
 /** Telegram передаёт данные запуска в хэше адреса — их видно и без скрипта с telegram.org. */
 const launchData = (hash: string) => new URLSearchParams(hash.replace(/^#/, '')).get('tgWebAppData') ?? ''
 
-// Читается при загрузке модуля: дальше роутер меняет адрес, и хэш пропадает.
-const initDataFromHash = launchData(location.hash)
+const STORAGE_KEY = 'planner:init-data'
 
-export const getInitData = () => webApp()?.initData || initDataFromHash
+/** Запоминает данные запуска на время вкладки: после перезагрузки страницы хэша в адресе уже нет. */
+function remember(initData: string): string {
+  if (initData) attempt(() => sessionStorage.setItem(STORAGE_KEY, initData))
+  return initData
+}
+
+function recall(): string {
+  let saved = ''
+  attempt(() => {
+    saved = sessionStorage.getItem(STORAGE_KEY) ?? ''
+  })
+  return saved
+}
+
+// Читается при загрузке модуля: дальше роутер меняет адрес, и хэш пропадает.
+const launchInitData = remember(launchData(location.hash)) || recall()
+
+export const getInitData = () => webApp()?.initData || launchInitData
 export const inTelegram = () => getInitData() !== ''
 
 /** Ждёт загрузки скрипта Telegram, но не дольше `timeout`: без него приложение тоже открывается. */
@@ -99,6 +115,7 @@ function themeOverride(): Theme | null {
 
 export function initTelegram(): void {
   started = true
+  remember(webApp()?.initData ?? '')
   const app = webApp()
   if (app && inTelegram()) {
     attempt(() => app.ready?.())
