@@ -7,6 +7,9 @@ interface WebApp {
   ready?(): void
   expand?(): void
   disableVerticalSwipes?(): void
+  platform?: string
+  isVersionAtLeast?(version: string): boolean
+  requestFullscreen?(): void
   onEvent?(event: string, handler: () => void): void
   setHeaderColor?(color: string): void
   setBackgroundColor?(color: string): void
@@ -113,6 +116,16 @@ function themeOverride(): Theme | null {
   return null
 }
 
+/**
+ * На телефоне приложение занимает весь экран, без шапки Telegram: её кнопки остаются поверх,
+ * место под них даёт --safe-top. На компьютере окно остаётся обычным.
+ */
+function requestFullscreen(app: WebApp): void {
+  const mobile = app.platform === 'ios' || app.platform === 'android'
+  if (!mobile || !app.isVersionAtLeast?.('8.0')) return
+  attempt(() => app.requestFullscreen?.())
+}
+
 export function initTelegram(): void {
   started = true
   remember(webApp()?.initData ?? '')
@@ -121,6 +134,7 @@ export function initTelegram(): void {
     attempt(() => app.ready?.())
     attempt(() => app.expand?.())
     attempt(() => app.disableVerticalSwipes?.())
+    requestFullscreen(app)
     applyTheme(app.colorScheme ?? 'light')
     attempt(() => app.onEvent?.('themeChanged', () => applyTheme(app.colorScheme ?? 'light')))
     return
