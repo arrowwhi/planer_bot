@@ -948,6 +948,7 @@ components:
         updated_at: { type: string, format: date-time }
     TaskCreate:
       type: object
+      description: У дела без даты (в копилке) не может быть времени и длительности, иначе сервер ответит 422.
       required: [title]
       properties:
         title: { type: string, minLength: 1, maxLength: 200 }
@@ -973,7 +974,10 @@ components:
           items: { type: string }
     TaskPatch:
       type: object
-      description: Передаются только изменяемые поля
+      description: |
+        Передаются только изменяемые поля. У дела без даты (в копилке) не может быть времени и
+        длительности: при переносе в копилку передавай `date`, `time` и `duration_minutes` равными `null`,
+        иначе сервер ответит 422.
       properties:
         title: { type: string, minLength: 1, maxLength: 200 }
         date: { type: string, format: date, nullable: true }

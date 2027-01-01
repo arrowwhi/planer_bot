@@ -25,7 +25,13 @@
 
 ## Запуск
 
-Команды появятся в `Makefile` по мере готовности бэкенда и WebApp.
+Сервис собирается в один контейнер: бэкенд раздаёт API и статику WebApp. Переменные окружения описаны в [docs/spec.md](docs/spec.md) и `backend/.env.example`.
+
+```bash
+make image
+```
+
+Локальная разработка описана в `backend/README.md` и `web/README.md`. Список команд:
 
 ```bash
 make help
