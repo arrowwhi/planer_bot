@@ -1,0 +1,9 @@
+.git
+.claude
+design
+**/node_modules
+**/dist
+**/bin
+**/.env
+**/.env.*
+!**/.env.example
