@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, unwrap } from '../api/client'
 import { entriesQuery, recurringQuery } from '../api/queries'
@@ -12,6 +12,9 @@ import { CommentField, DeleteBlock, FieldRow, Picker, RemindSection, TagsSection
 import { WEEKDAYS_SHORT, dayMonth, duration, relativeDay, weekdayShort } from '../lib/format'
 import { timeIn } from '../lib/time'
 
+let drafts = 0
+const nextDraft = () => (drafts += 1)
+
 /** Один экран и для нового дела: после создания меняется только адрес, поле не теряет фокус. */
 export function RecurringScreen() {
   const { id = 'new' } = useParams()
@@ -21,6 +24,8 @@ export function RecurringScreen() {
   const client = useQueryClient()
   const navigate = useNavigate()
   const actions = useActions()
+  // У каждого открытия «+ Добавить» свой черновик: название с прошлого раза не подставляется.
+  const [draft] = useState(nextDraft)
   const savedId = useRef(isNew ? null : id)
   const mounted = useRef(false)
   useEffect(() => {
@@ -49,7 +54,15 @@ export function RecurringScreen() {
   }
   return (
     <Screen
-      titleField={<TitleField owner={`recurring:${id}`} initial={recurring?.title ?? ''} autoFocus={isNew} onSave={saveTitle} />}
+      titleField={
+        <TitleField
+          owner={isNew ? `recurring:new-${draft}` : `recurring:${id}`}
+          initial={recurring?.title ?? ''}
+          autoFocus={isNew}
+          isCreated={isNew ? () => savedId.current !== null : undefined}
+          onSave={saveTitle}
+        />
+      }
       subtitle={`регулярное дело · ${isNew ? 'введи название, остальное появится' : 'название правится в поле'}`}
     >
       {recurring && <RecurringForm recurring={recurring} />}

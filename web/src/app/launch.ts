@@ -3,8 +3,8 @@ import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { activityQuery, taskQuery } from '../api/queries'
 import { dateIn } from '../lib/time'
-import { lastSegment } from './actions'
 import { useSession } from './session'
+import { lastSegment } from './ui'
 
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
 

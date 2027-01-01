@@ -205,30 +205,44 @@ export function RemindSection({
 }
 
 /** Автосохранение поля: пока оно на экране, сбой виден под ним, после ухода — в тосте. */
-function useSavedField(id: string, initial: string, save: (text: string) => Promise<unknown>) {
+function useSavedField(
+  id: string,
+  initial: string,
+  save: (text: string) => Promise<unknown>,
+  isCreating?: () => boolean,
+) {
   const { showToast } = useUi()
   return useAutosave({
     id,
     initial,
     save,
-    isFinal: isRefusal,
+    isRefusal,
+    isCreating,
     onHiddenError: (error, willRetry) =>
       showToast(
         willRetry
           ? 'Текст ещё не сохранён. Он вернётся в поле и отправится при следующем действии'
-          : `Текст не сохранён. ${errorText(error)}`,
+          : `${isCreating?.() ? 'Регулярное дело не создано' : 'Текст не сохранён'}. ${errorText(error)}`,
       ),
   })
 }
 
-function SaveError({ field }: { field: ReturnType<typeof useSavedField> }) {
+interface SaveErrorProps {
+  field: ReturnType<typeof useSavedField>
+  text?: string
+  retryText?: string
+}
+
+function SaveError({ field, text = 'Не сохранено', retryText = 'Сохранить' }: SaveErrorProps) {
   if (!field.error) return null
   return (
     <p className="save-error" role="alert">
-      Не сохранено. {errorText(field.error)}{' '}
-      <button type="button" onClick={() => void field.flush()}>
-        Сохранить
-      </button>
+      {text}. {errorText(field.error)}
+      {!isRefusal(field.error) && (
+        <button type="button" onClick={() => void field.retry()}>
+          {retryText}
+        </button>
+      )}
     </p>
   )
 }
@@ -288,15 +302,18 @@ interface TitleFieldProps {
   owner: string
   initial: string
   autoFocus?: boolean
+  /** Для нового дела: создано ли оно. До этого сбой не повторяется сам, чтобы не создать два. */
+  isCreated?: () => boolean
   onSave: (title: string) => Promise<unknown>
 }
 
 /** Название, которое правится прямо в поле. Пустое не сохраняется. */
-export function TitleField({ owner, initial, autoFocus, onSave }: TitleFieldProps) {
-  const field = useSavedField(`${owner}:title`, initial, async (text) => {
+export function TitleField({ owner, initial, autoFocus, isCreated, onSave }: TitleFieldProps) {
+  const save = async (text: string) => {
     const title = text.trim()
     if (title) await onSave(title)
-  })
+  }
+  const field = useSavedField(`${owner}:title`, initial, save, isCreated && (() => !isCreated()))
   return (
     <>
       <input
@@ -313,7 +330,7 @@ export function TitleField({ owner, initial, autoFocus, onSave }: TitleFieldProp
           if (e.key === 'Enter') e.currentTarget.blur()
         }}
       />
-      <SaveError field={field} />
+      <SaveError field={field} {...(isCreated && { text: 'Дело не создано', retryText: 'Создать ещё раз' })} />
     </>
   )
 }

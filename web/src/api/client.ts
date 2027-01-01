@@ -61,6 +61,8 @@ export async function unwrap<T>(
 /** Сервер отказал по существу: повтор того же запроса ничего не изменит. */
 export const isRefusal = (error: unknown) => error instanceof ApiError && [400, 404, 409, 422].includes(error.status)
 
+export const isNotFound = (error: unknown) => error instanceof ApiError && error.status === 404
+
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) return error.message
   return 'Нет связи с сервером. Попробуй ещё раз'

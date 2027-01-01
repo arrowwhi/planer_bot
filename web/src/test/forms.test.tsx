@@ -1,6 +1,7 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { http } from 'msw'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
+import { flushSaves } from '../lib/autosave'
 import { dateIn, timeIn } from '../lib/time'
 import { db } from '../mocks/db'
 import { button, openApp, region } from './app'
@@ -18,7 +19,7 @@ describe('отрезок', () => {
     fireEvent.change(await screen.findByLabelText('Конец'), { target: { value: '2026-12-31T12:30' } })
 
     const dialog = await screen.findByRole('dialog', { name: 'Отрезок пересекается с другими' })
-    expect(dialog).toHaveTextContent('«Обед» 12:20–12:49 будет укорочен')
+    expect(dialog).toHaveTextContent('«Обед» 12:20–12:49 будет укорочен до 12:30–12:49')
     expect(timeIn(segmentOf('Дорога').end!, TZ)).toBe('11:35')
 
     await user.click(within(dialog).getByRole('button', { name: 'Укоротить и сохранить' }))
@@ -26,6 +27,41 @@ describe('отрезок', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(timeIn(segmentOf('Обед').start, TZ)).toBe('12:30')
     expect(sentTo('PATCH', /^\/segments\//).map((r) => r.query)).toEqual(['?on_overlap=reject', '?on_overlap=trim'])
+  })
+
+  it('предупреждает, что накрытый отрезок будет удалён вместе с комментарием', async () => {
+    segmentOf('Обед').comment = 'суп'
+    const user = openSegment('Дорога')
+    fireEvent.change(await screen.findByLabelText('Конец'), { target: { value: '2026-12-31T13:00' } })
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('«Обед» 12:20–12:49 будет удалён вместе с комментарием')
+    await user.click(within(dialog).getByRole('button', { name: 'Сохранить и изменить эти отрезки' }))
+    await waitFor(() => expect(segmentOf('Обед')).toBeUndefined())
+  })
+
+  it('предупреждает о делении идущего отрезка и делит его', async () => {
+    const { id } = activity('Отчёт за квартал')
+    const user = openApp('/segment/new')
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Занятие' }), activity('Обед').id)
+    fireEvent.change(screen.getByLabelText('Начало'), { target: { value: '2026-12-31T13:30' } })
+    fireEvent.change(screen.getByLabelText('Конец'), { target: { value: '2026-12-31T13:40' } })
+    await screen.findByText('сегодня, 13:30')
+    await screen.findByText('сегодня, 13:40')
+    await user.click(await button('Добавить'))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent(
+      '«Отчёт за квартал» 13:20–сейчас будет разделён на 13:20–13:30 и 13:40–сейчас',
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Сохранить и изменить эти отрезки' }))
+    await waitFor(() => {
+      const parts = db.segments.filter((s) => s.activity_id === id).slice(-2)
+      expect(parts.map((s) => [timeIn(s.start, TZ), s.end && timeIn(s.end, TZ)])).toEqual([
+        ['13:20', '13:30'],
+        ['13:40', null],
+      ])
+    })
+    expect(activity('Отчёт за квартал').state).toBe('running')
   })
 
   it('отказ в диалоге оставляет всё как было', async () => {
@@ -169,6 +205,49 @@ describe('остальные экраны', () => {
     await waitFor(() => expect(task('Починить велосипед').date).toBe(dateIn(db.now(), TZ)))
     await user.click(await button('Отменить'))
     await waitFor(() => expect(task('Починить велосипед').date).toBeNull())
+  })
+
+  it('сбой создания регулярного дела повторяет только кнопка', async () => {
+    server.use(http.post('*/api/v1/recurring', () => HttpResponse.error()))
+    const user = openApp('/recurring/new')
+    await user.type(await screen.findByLabelText('Название'), 'Растяжка')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Дело не создано')
+
+    fireEvent(window, new Event('online'))
+    fireEvent(document, new Event('visibilitychange'))
+    await user.type(screen.getByLabelText('Название'), ' утром')
+    await user.tab()
+    await act(() => flushSaves())
+    expect(sentTo('POST', '/recurring')).toHaveLength(1)
+
+    server.resetHandlers()
+    await user.click(await button('Создать ещё раз'))
+    await region('Дни недели')
+    expect(db.recurring.filter((r) => r.title.startsWith('Растяжка'))).toMatchObject([{ title: 'Растяжка утром' }])
+    expect(sentTo('POST', '/recurring')).toHaveLength(2)
+  })
+
+  it('повторное «+ Добавить» во время создания открывает пустое поле и не создаёт второе дело', async () => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.post('*/api/v1/recurring', async () => {
+        await gate
+      }),
+    )
+    const user = openApp()
+    const add = async () => user.click(await screen.findByRole('link', { name: '+ Добавить' }))
+    await add()
+    await user.type(await screen.findByLabelText('Название'), 'Растяжка')
+    await user.click(await button('‹ Назад'))
+    await add()
+    expect(await screen.findByLabelText('Название')).toHaveValue('')
+    release()
+    await waitFor(() => expect(db.recurring.some((r) => r.title === 'Растяжка')).toBe(true))
+    await user.click(await button('‹ Назад'))
+    expect(await screen.findByRole('link', { name: 'Растяжка' })).toBeVisible()
+    await act(() => flushSaves())
+    expect(sentTo('POST', '/recurring')).toHaveLength(1)
   })
 
   it('отмена галочки возвращает дело в копилку', async () => {

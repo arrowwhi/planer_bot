@@ -132,6 +132,85 @@ describe('сбой сохранения', () => {
   })
 })
 
+describe('отказ сервера', () => {
+  const refuse = () =>
+    server.use(
+      http.patch('*/api/v1/segments/:id', () =>
+        HttpResponse.json({ error: { code: 'validation', message: 'Слишком длинный комментарий' } }, { status: 422 }),
+      ),
+    )
+
+  it('виден под полем без обещания повтора и не мешает другим действиям', async () => {
+    refuse()
+    const user = openApp()
+    await pause(user)
+    await user.type(await bannerField(), 'осталась таблица')
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Не сохранено. Слишком длинный комментарий')
+    expect(within(alert).queryByRole('button')).not.toBeInTheDocument()
+    const attempts = sentTo('PATCH', /^\/segments\//).length
+
+    await user.click(await button('Выполнено: Купить подарки'))
+    expect(await button('Снять отметку: Купить подарки')).toBeVisible()
+    await user.click(await button(`Начать: ${REPORT}`))
+    await nowCard(REPORT)
+    expect(sentTo('PATCH', /^\/segments\//)).toHaveLength(attempts)
+  })
+
+  it('исправленный текст отправляется снова', async () => {
+    refuse()
+    const user = openApp(segmentPath('Дорога'))
+    const field = await screen.findByRole('textbox', { name: 'Комментарий' })
+    await user.type(field, 'пробка')
+    await screen.findByRole('alert')
+    server.resetHandlers()
+    await user.type(field, ' у моста')
+    await waitFor(() => expect(segmentOf('Дорога').comment).toBe('пробка у моста'))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+})
+
+describe('плашка о том, чего больше нет', () => {
+  it('закрывается вместе с удалённым отрезком', async () => {
+    const user = openApp()
+    await pause(user)
+    await bannerCard(REPORT)
+    const path = segmentPath(REPORT)
+    await user.click(await tab('Журнал'))
+    const report = within(await screen.findByRole('article', { name: REPORT }))
+    await user.click(report.getAllByRole('link').find((a) => a.getAttribute('href') === path)!)
+    await user.click(await button('Удалить отрезок'))
+    await screen.findByText('Отрезок удалён')
+    await screen.findByRole('heading', { name: 'Журнал' })
+
+    await user.click(await tab('Сегодня'))
+    expect(await button(`Завершить занятие: ${REPORT}`)).toBeVisible()
+    expect(screen.queryByLabelText('Комментарий к подходу')).not.toBeInTheDocument()
+  })
+
+  it('закрывается, если сервер не нашёл отрезок при сохранении комментария', async () => {
+    const user = openApp()
+    await pause(user)
+    const field = await bannerField()
+    db.segments = db.segments.filter((s) => s !== segmentOf(REPORT))
+    await user.type(field, 'поздно')
+    expect(await screen.findByText('Комментарий не сохранён: запись уже удалена')).toBeVisible()
+    await waitFor(() => expect(screen.queryByLabelText('Комментарий к подходу')).not.toBeInTheDocument())
+    await user.click(await button('Выполнено: Купить подарки'))
+    expect(await button('Снять отметку: Купить подарки')).toBeVisible()
+  })
+
+  it('закрывается вместе с удалённым регулярным делом', async () => {
+    const user = openApp()
+    await user.click(await button('Отметить подход: Зарядка'))
+    await bannerCard('Зарядка')
+    await user.click(await screen.findByRole('link', { name: 'Зарядка' }))
+    await user.click(await button('Удалить регулярное дело'))
+    await screen.findByRole('heading', { name: 'Сегодня' })
+    await waitFor(() => expect(screen.queryByLabelText('Комментарий к подходу')).not.toBeInTheDocument())
+  })
+})
+
 it('отмена удаления отрезка возвращает только что введённый комментарий', async () => {
   const user = openApp(segmentPath('Дорога'))
   await user.type(await screen.findByRole('textbox', { name: 'Комментарий' }), 'пробка')

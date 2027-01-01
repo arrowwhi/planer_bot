@@ -19,6 +19,7 @@ import type {
   TaskPatch,
 } from '../api/types'
 import { addDays, dateIn, daysBetween, weekStart, weekday } from '../lib/time'
+import { remainder } from '../lib/overlap'
 import { seed } from './seed'
 
 /** Закреплённое «сейчас» моков: четверг, 31 декабря 2026, 14:02:17 по Москве. */
@@ -476,7 +477,9 @@ export class Db {
     const stop = end ?? this.now()
     if (stop <= start) throw invalid('Конец должен быть позже начала')
     if (stop > this.now()) throw invalid('Отрезок не может заканчиваться в будущем')
-    const touched = this.segments.filter((s) => s !== self && s.start < stop && (s.end ?? this.now()) > start)
+    const touched = this.segments
+      .filter((s) => s !== self && s.start < stop && (s.end ?? this.now()) > start)
+      .sort((x, y) => x.start - y.start)
     const describe = (s: SegmentRow): SegmentConflict => ({
       segment: this.segmentView(s),
       activity_id: s.activity_id,
@@ -485,12 +488,16 @@ export class Db {
     if (touched.length && !trim) {
       throw new MockError(409, 'segment_overlap', 'Отрезок пересекается с другими', touched.map(describe))
     }
-    for (const s of touched) {
-      if (s.start < start) s.end = start
-      else if ((s.end ?? this.now()) > stop) s.start = stop
-      else this.segments = this.segments.filter((x) => x !== s)
-    }
-    return touched.map(describe)
+    return touched.flatMap((s) => {
+      const [first, second] = remainder(s, { start, end })
+      if (!first) {
+        this.segments = this.segments.filter((x) => x !== s)
+        return [describe({ ...s, end: s.start })]
+      }
+      Object.assign(s, first)
+      if (!second) return [describe(s)]
+      return [describe(s), describe(this.addSegment(s.activity_id, second.start, second.end, s.comment))]
+    })
   }
 
   insertSegment(

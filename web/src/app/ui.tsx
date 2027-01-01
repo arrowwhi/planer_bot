@@ -21,6 +21,13 @@ export const activityBanner = (activity: Activity): Banner => ({
   activity,
 })
 
+/** Последний отрезок занятия: к нему относится комментарий в плашке. */
+export const lastSegment = (activity: Activity) =>
+  activity.segments.reduce<Activity['segments'][number] | undefined>(
+    (last, s) => (!last || Date.parse(s.started_at) > Date.parse(last.started_at) ? s : last),
+    undefined,
+  )
+
 interface Ui {
   toast: Toast | null
   banner: Banner | null

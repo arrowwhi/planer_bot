@@ -50,11 +50,16 @@ function SegmentForm({ activity, segment }: { activity: Activity; segment: Segme
   const running = end === null
 
   const patch = (body: SegmentPatch) =>
-    attempt(async (on_overlap) => {
-      const params = { path: { id: segment.id }, query: { on_overlap } }
-      const { activity: updated } = await unwrap(api.PATCH('/segments/{id}', { params, body }))
-      actions.applyActivity(updated)
-    })
+    attempt(
+      {
+        start: body.started_at ? Date.parse(body.started_at) : start,
+        end: body.ended_at ? Date.parse(body.ended_at) : end,
+      },
+      async (on_overlap) => {
+        const params = { path: { id: segment.id }, query: { on_overlap } }
+        actions.applyChange(await unwrap(api.PATCH('/segments/{id}', { params, body })))
+      },
+    )
   const setStart = (value: string) => patch({ started_at: new Date(fromLocalInput(value, tz)).toISOString() })
   const setEnd = (value: string) => patch({ ended_at: new Date(fromLocalInput(value, tz)).toISOString() })
   const endPicker = {
@@ -80,7 +85,7 @@ function SegmentForm({ activity, segment }: { activity: Activity; segment: Segme
       // К этому моменту поля дописаны, и в кэше лежит отрезок с последним комментарием.
       const fresh = client.getQueryData(activityQuery(activity.id).queryKey)
       deleted = fresh?.segments.find((s) => s.id === segment.id) ?? segment
-      await unwrap(api.DELETE('/segments/{id}', { params: { path: { id: segment.id } } }))
+      await actions.deleteSegment(activity.id, segment.id)
       goBack()
     })
     if (done) showToast('Отрезок удалён', () => void restore())

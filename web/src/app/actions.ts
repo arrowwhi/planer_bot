@@ -1,12 +1,12 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
-import { api, unwrap } from '../api/client'
+import { api, isNotFound, unwrap } from '../api/client'
 import { activityQuery, dayQuery } from '../api/queries'
-import type { Activity, ActivityStart, RecurringPatch, Task, TaskPatch } from '../api/types'
+import type { Activity, ActivityStart, RecurringPatch, SegmentChange, Task, TaskPatch } from '../api/types'
 import { flushSaves } from '../lib/autosave'
 import { ordinal } from '../lib/format'
 import { haptic } from '../lib/telegram'
-import { activityBanner, useUi } from './ui'
+import { activityBanner, lastSegment, useUi, type Banner } from './ui'
 
 type Ui = Pick<ReturnType<typeof useUi>, 'setBanner' | 'showToast' | 'showError' | 'hideToast'>
 
@@ -39,11 +39,45 @@ function createActions(client: QueryClient, ui: Ui) {
     void client.invalidateQueries()
   }
 
+  /** Убирает плашку, если она о том, чего больше нет. */
+  const closeBanner = (isAbout: (b: Banner) => boolean) => ui.setBanner((b) => (b && isAbout(b) ? null : b))
+
+  /** Обновляет занятие в плашке. Она комментирует его последний отрезок, поэтому без этого отрезка закрывается. */
+  const updateBanner = (activityId: string, update: (activity: Activity) => Activity) =>
+    ui.setBanner((b) => {
+      if (!b || b.kind === 'entry' || b.activity.id !== activityId) return b
+      const about = lastSegment(b.activity)
+      const activity = update(b.activity)
+      return about && !activity.segments.some((s) => s.id === about.id) ? null : { ...b, activity }
+    })
+
   /** Кладёт занятие из ответа туда, где оно уже показано: в кэш и в плашку. */
   function applyActivity(activity: Activity): void {
     client.setQueryData(activityQuery(activity.id).queryKey, activity)
-    ui.setBanner((b) => (b && b.kind !== 'entry' && b.activity.id === activity.id ? { ...b, activity } : b))
+    updateBanner(activity.id, () => activity)
   }
+
+  /** Учитывает ответ на правку отрезка вместе с задетыми отрезками других занятий. */
+  function applyChange({ activity, trimmed }: SegmentChange): void {
+    applyActivity(activity)
+    for (const { activity_id, segment } of trimmed) {
+      if (activity_id === activity.id) continue
+      // Целиком накрытые отрезки сервер удаляет и отдаёт с нулевой длиной.
+      const left = segment.started_at === segment.ended_at ? [] : [segment]
+      updateBanner(activity_id, (a) => ({ ...a, segments: [...a.segments.filter((s) => s.id !== segment.id), ...left] }))
+    }
+  }
+
+  /** Сохраняет комментарий с плашки или экрана; если комментировать уже нечего, плашка закрывается. */
+  const saveComment = (action: () => Promise<unknown>, isAbout: (b: Banner) => boolean) =>
+    save(action).catch((error: unknown) => {
+      if (isNotFound(error)) {
+        closeBanner(isAbout)
+        ui.showToast('Комментарий не сохранён: запись уже удалена')
+        void client.invalidateQueries()
+      }
+      throw error
+    })
 
   const patchTask = async (id: string, body: TaskPatch) => {
     const task = await unwrap(api.PATCH('/tasks/{id}', { ...byId(id), body }))
@@ -56,7 +90,15 @@ function createActions(client: QueryClient, ui: Ui) {
 
   const actions = {
     run,
-    applyActivity,
+    applyChange,
+
+    /** Удаляет отрезок; плашка о нём закрывается вместе с ним. */
+    deleteSegment: async (activityId: string, segmentId: string) => {
+      await unwrap(api.DELETE('/segments/{id}', byId(segmentId)))
+      const without = (a: Activity) => ({ ...a, segments: a.segments.filter((s) => s.id !== segmentId) })
+      client.setQueryData(activityQuery(activityId).queryKey, (a) => a && without(a))
+      updateBanner(activityId, without)
+    },
 
     start: (body: ActivityStart) =>
       run(async () => {
@@ -130,16 +172,18 @@ function createActions(client: QueryClient, ui: Ui) {
         ui.setBanner((b) => (b?.kind === 'entry' && b.entry.id === entryId ? null : b))
         ui.hideToast()
       }),
-    saveEntryComment: (recurringId: string, entryId: string, text: string) =>
-      save(async () => {
+    saveEntryComment: (recurringId: string, entryId: string, text: string) => {
+      const isAbout = (b: Banner) => b.kind === 'entry' && b.entry.id === entryId
+      return saveComment(async () => {
         const entry = await unwrap(
           api.PATCH('/recurring/{id}/entries/{entryId}', {
             params: { path: { id: recurringId, entryId } },
             body: { comment: text.trim() || null },
           }),
         )
-        ui.setBanner((b) => (b?.kind === 'entry' && b.entry.id === entryId ? { ...b, entry } : b))
-      }),
+        ui.setBanner((b) => (b?.kind === 'entry' && isAbout(b) ? { ...b, entry } : b))
+      }, isAbout)
+    },
     patchRecurring: (id: string, body: RecurringPatch) => run(() => patchRecurring(id, body)),
     saveRecurring: (id: string, body: RecurringPatch) => save(() => patchRecurring(id, body)),
     deleteRecurring: (id: string) =>
@@ -147,6 +191,7 @@ function createActions(client: QueryClient, ui: Ui) {
         await unwrap(api.DELETE('/recurring/{id}', byId(id)))
         client.removeQueries({ queryKey: ['recurring', id] })
         client.removeQueries({ queryKey: ['entries', id] })
+        closeBanner((b) => b.kind === 'entry' && b.recurringId === id)
         ui.showToast(
           'Регулярное дело удалено',
           () => void run(() => unwrap(api.POST('/recurring/{id}/restore', byId(id)))),
@@ -154,11 +199,14 @@ function createActions(client: QueryClient, ui: Ui) {
       }),
 
     saveSegmentComment: (segmentId: string, text: string) =>
-      save(async () => {
-        const body = { comment: text.trim() || null }
-        const { activity } = await unwrap(api.PATCH('/segments/{id}', { ...byId(segmentId), body }))
-        applyActivity(activity)
-      }),
+      saveComment(
+        async () => {
+          const body = { comment: text.trim() || null }
+          const { activity } = await unwrap(api.PATCH('/segments/{id}', { ...byId(segmentId), body }))
+          applyActivity(activity)
+        },
+        (b) => b.kind !== 'entry' && lastSegment(b.activity)?.id === segmentId,
+      ),
 
     save,
   }
@@ -177,10 +225,3 @@ export function useActions(): Actions {
     [client, setBanner, showToast, showError, hideToast],
   )
 }
-
-/** Последний отрезок занятия: к нему относится комментарий в плашке. */
-export const lastSegment = (activity: Activity) =>
-  activity.segments.reduce<Activity['segments'][number] | undefined>(
-    (last, s) => (!last || Date.parse(s.started_at) > Date.parse(last.started_at) ? s : last),
-    undefined,
-  )

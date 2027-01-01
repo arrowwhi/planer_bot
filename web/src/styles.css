@@ -364,6 +364,7 @@ button:disabled {
 }
 
 .save-error button {
+  margin-left: 6px;
   padding: 0;
   color: var(--accent);
   font-weight: 600;

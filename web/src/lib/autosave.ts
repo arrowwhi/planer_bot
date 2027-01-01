@@ -11,7 +11,9 @@ interface Options {
   /** Сохранить не вышло, а поля на экране уже нет. */
   onHiddenError: (error: unknown, willRetry: boolean) => void
   /** Повторять такую ошибку бессмысленно: сервер отказал по существу. */
-  isFinal: (error: unknown) => boolean
+  isRefusal: (error: unknown) => boolean
+  /** Запрос что-то создаёт, и его повтор мог бы создать второе: после сбоя повторяет только сам пользователь. */
+  isCreating?: () => boolean
 }
 
 type SaveOptions = Omit<Options, 'id' | 'initial'>
@@ -20,10 +22,15 @@ interface State {
   /** Ещё не записанный текст, включая тот, что сейчас отправляется. */
   unsaved: string | null
   error: unknown
+  /**
+   * Почему текст не отправляется сам: `refused` — сервер отказал, ждём правки текста;
+   * `manual` — ждём кнопки под полем.
+   */
+  stopped: 'refused' | 'manual' | null
 }
 
 const DELAY = 600
-const IDLE: State = { unsaved: null, error: null }
+const IDLE: State = { unsaved: null, error: null, stopped: null }
 
 /**
  * Откладывает сохранение текста и отправляет его строго по очереди.
@@ -36,7 +43,7 @@ class Saver {
   /** Сколько полей на экране показывают этот текст. */
   private fields = 0
   private timer: ReturnType<typeof setTimeout> | undefined
-  private running: Promise<boolean> | null = null
+  private running: Promise<void> | null = null
   private readonly listeners = new Set<() => void>()
 
   constructor(id: string) {
@@ -48,7 +55,8 @@ class Saver {
     return () => void this.listeners.delete(listener)
   }
   getState = () => this.state
-  isVisible = () => this.fields > 0
+  /** Действие не должно идти дальше: текст на экране ещё не записан, но запишется при повторе. */
+  isBlocking = () => this.fields > 0 && this.state.unsaved !== null && !this.state.stopped
 
   configure(options: SaveOptions): void {
     this.options = options
@@ -77,42 +85,46 @@ class Saver {
   }
 
   push(value: string): void {
-    this.set({ unsaved: value, error: this.state.error })
+    const { error, stopped } = this.state
+    this.set({ unsaved: value, error, stopped: stopped === 'manual' ? stopped : null })
     clearTimeout(this.timer)
     this.timer = setTimeout(() => void this.flush(), DELAY)
   }
 
-  /** Отправляет несохранённое. true — на сервере последний текст. */
-  flush(): Promise<boolean> {
+  /** Отправляет несохранённое. `byUser` — повтор кнопкой, он снимает остановку. */
+  flush(byUser = false): Promise<void> {
     clearTimeout(this.timer)
     if (this.running) return this.running
-    if (this.state.unsaved === null) {
-      this.forgetIfDone()
-      return Promise.resolve(true)
+    if (this.state.stopped && !byUser) {
+      // Причину пользователь видел под полем; после ухода с экрана такой текст отправлять некому.
+      if (!this.fields) this.set(IDLE)
+    } else if (this.state.unsaved !== null) {
+      this.running = this.send()
+      return this.running
     }
-    this.running = this.send()
-    return this.running
+    this.forgetIfDone()
+    return Promise.resolve()
   }
 
-  private async send(): Promise<boolean> {
-    let saved = true
-    while (saved && this.state.unsaved !== null) {
+  private async send(): Promise<void> {
+    let failed = false
+    while (!failed && this.state.unsaved !== null) {
       const value = this.state.unsaved
       try {
         await this.options?.save(value)
         // Пока шёл запрос, текст могли изменить: тогда отправляем и его.
-        this.set(this.state.unsaved === value ? IDLE : { unsaved: this.state.unsaved, error: null })
+        this.set(this.state.unsaved === value ? IDLE : { ...IDLE, unsaved: this.state.unsaved })
       } catch (error) {
-        if (this.state.unsaved !== value) continue
-        saved = false
-        const final = this.options?.isFinal(error) ?? false
-        if (!this.fields) this.options?.onHiddenError(error, !final)
-        this.set(!this.fields && final ? IDLE : { unsaved: value, error })
+        const refused = this.options?.isRefusal(error)
+        const stopped = refused ? 'refused' : this.options?.isCreating?.() ? 'manual' : null
+        if (this.state.unsaved !== value && stopped !== 'manual') continue
+        failed = true
+        if (!this.fields) this.options?.onHiddenError(error, !stopped)
+        this.set(!this.fields && stopped ? IDLE : { unsaved: this.state.unsaved, error, stopped })
       }
     }
     this.running = null
     this.forgetIfDone()
-    return saved
   }
 
   private forgetIfDone(): void {
@@ -133,12 +145,13 @@ function saverFor(id: string): Saver {
 
 /**
  * Дописывает все несохранённые поля: вызывается перед действиями, которые от них зависят.
- * false — текст какого-то поля на экране не записан. Поля закрытых экранов отправляются повторно,
- * но действий не останавливают: иначе один сбой запер бы всё приложение.
+ * false — текст поля на экране не записан из-за временного сбоя. Отказ сервера и поля закрытых экранов
+ * действий не останавливают: иначе одно поле заперло бы всё приложение.
  */
 export async function flushSaves(): Promise<boolean> {
-  const results = await Promise.all([...savers.values()].map(async (s) => (await s.flush()) || !s.isVisible()))
-  return results.every(Boolean)
+  const all = [...savers.values()]
+  await Promise.all(all.map((s) => s.flush()))
+  return !all.some((s) => s.isBlocking())
 }
 
 const flushAll = () => void flushSaves()
@@ -150,7 +163,7 @@ window.addEventListener('online', flushAll)
  * Текстовое поле, которое сохраняется само: с задержкой, при потере фокуса и при уходе с экрана.
  * Новое значение с сервера подхватывает, только если пользователь не в поле и всё уже записано.
  */
-export function useAutosave({ id, initial, save, onHiddenError, isFinal }: Options) {
+export function useAutosave({ id, initial, save, onHiddenError, isRefusal, isCreating }: Options) {
   const [saver] = useState(() => saverFor(id))
   const { unsaved, error } = useSyncExternalStore(saver.subscribe, saver.getState)
   const [value, setValue] = useState(unsaved ?? initial)
@@ -162,7 +175,7 @@ export function useAutosave({ id, initial, save, onHiddenError, isFinal }: Optio
     if (!focused && unsaved === null) setValue(initial)
   }
 
-  useLayoutEffect(() => saver.configure({ save, onHiddenError, isFinal }))
+  useLayoutEffect(() => saver.configure({ save, onHiddenError, isRefusal, isCreating }))
 
   // У нового дела id появляется после первого сохранения, а поле остаётся тем же.
   useEffect(() => saver.rename(id), [saver, id])
@@ -179,6 +192,7 @@ export function useAutosave({ id, initial, save, onHiddenError, isFinal }: Optio
       saver.push(next)
     },
     flush: () => saver.flush(),
+    retry: () => saver.flush(true),
     /** Обработчики фокуса для поля ввода. */
     focus: {
       onFocus: () => setFocused(true),

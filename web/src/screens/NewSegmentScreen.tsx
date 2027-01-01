@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { api, unwrap } from '../api/client'
 import { activitiesQuery, journalDayQuery } from '../api/queries'
 import type { Activity } from '../api/types'
+import { useActions } from '../app/actions'
 import { useGoBack } from '../app/navigation'
 import { useSession } from '../app/session'
 import { useOverlapGuard } from '../components/OverlapDialog'
@@ -27,6 +28,7 @@ export function NewSegmentScreen() {
   const dateParam = params.get('date')
   const date = isDate(dateParam) ? dateParam : today
   const goBack = useGoBack()
+  const actions = useActions()
   const { attempt, dialog } = useOverlapGuard()
   const day = useQuery(journalDayQuery(date, undefined, false))
   const recent = useQuery(activitiesQuery)
@@ -60,8 +62,8 @@ export function NewSegmentScreen() {
   const end = fromLocalInput(range.end, tz)
 
   const add = () =>
-    void attempt(async (on_overlap) => {
-      await unwrap(
+    void attempt({ start, end }, async (on_overlap) => {
+      const change = await unwrap(
         api.POST('/activities/{id}/segments', {
           params: { path: { id: activity!.id }, query: { on_overlap } },
           body: {
@@ -71,6 +73,7 @@ export function NewSegmentScreen() {
           },
         }),
       )
+      actions.applyChange(change)
       goBack()
     })
 
