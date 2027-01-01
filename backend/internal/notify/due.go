@@ -45,8 +45,9 @@ func taskReminders(tasks []app.Task, now time.Time, loc *time.Location) []due {
 			}
 		}
 		if snoozeDue(t.SnoozedUntil, now) {
-			if t.Time != nil {
-				// Дело могли перенести на новый день, пока напоминание было отложено.
+			if t.Date != nil && t.Time != nil && *t.Date <= now.In(loc).Format(quick.DateLayout) {
+				// Автоперенос мог сдвинуть дело на новый день, пока напоминание было отложено.
+				// У дела с будущей датой остаётся его настоящее начало.
 				r.Start = nearestStart(*t.Time, now, loc)
 			}
 			out = append(out, due{fmt.Sprintf("snooze:task:%s:%d", t.ID, t.SnoozedUntil.Unix()), r})

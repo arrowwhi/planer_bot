@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -184,5 +185,18 @@ func TestBacklogSuggestionsSkipStartedTasks(t *testing.T) {
 	ok[*app.Activity](t)(s.Pause(ctx, u, a.ID, app.StopInput{}))
 	if got := ok[*app.Suggestions](t)(s.Suggest(ctx, u, "")); len(got.Backlog) != 0 || len(got.Paused) != 1 {
 		t.Errorf("дело на паузе должно быть только среди занятий: %+v", got)
+	}
+}
+
+func TestHistoryIsLimited(t *testing.T) {
+	s, clock, u := setup(t)
+	for i := range 52 {
+		a := startTitle(t, s, u, fmt.Sprintf("Встреча %02d", i)).Activity
+		clock.Add(time.Minute)
+		ok[*app.Activity](t)(s.Finish(ctx, u, a.ID, app.StopInput{}))
+	}
+	h := ok[*app.Suggestions](t)(s.Suggest(ctx, u, "встреча")).History
+	if len(h) != 50 || h[0].Title != "Встреча 51" || h[49].Title != "Встреча 02" {
+		t.Errorf("вариантов %d, нужны 50 недавних", len(h))
 	}
 }

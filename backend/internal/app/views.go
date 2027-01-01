@@ -362,6 +362,9 @@ func (s *Service) Suggest(ctx context.Context, u *User, q string) (*Suggestions,
 	return out, nil
 }
 
+// historyLimit — сколько вариантов из истории отдавать.
+const historyLimit = 50
+
 // history — завершённые занятия, по одному варианту на название; теги и дата — от последнего.
 // Сравнение через правила ICU, чтобы регистр кириллицы не зависел от локали базы.
 func (s *Service) history(ctx context.Context, u *User, q string) ([]SuggestionItem, error) {
@@ -378,7 +381,7 @@ func (s *Service) history(ctx context.Context, u *User, q string) ([]SuggestionI
 				WHERE a.user_id = $1 AND a.state = 'finished'
 			) x WHERE key LIKE $2
 			ORDER BY key, moment DESC, seq DESC
-		) y ORDER BY moment DESC, seq DESC`, u.ID, likePattern(q, false))
+		) y ORDER BY moment DESC, seq DESC LIMIT $3`, u.ID, likePattern(q, false), historyLimit)
 	if err != nil {
 		return nil, err
 	}

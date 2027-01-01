@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,4 +187,21 @@ func TestTickSurvivesPanic(t *testing.T) {
 	// Сервис без базы паникует на первом же запросе.
 	n := &Notifier{Service: app.New(nil, nil)}
 	n.Tick(context.Background())
+}
+
+func TestSnoozedFutureTaskKeepsItsDate(t *testing.T) {
+	until := local(31, 14, 0, 0)
+	for date, want := range map[string]string{
+		"2027-01-07": "чт 7 января, 15:00",
+		"2026-12-31": "сегодня, 15:00",
+	} {
+		task := app.Task{ID: "t", Title: "Врач", Date: &date, Time: ptr("15:00"), SnoozedUntil: &until}
+		got := taskReminders([]app.Task{task}, until, msk)
+		if len(got) != 1 {
+			t.Fatalf("%s: %+v", date, got)
+		}
+		if text, _ := bot.ReminderMessage(got[0].reminder, until, msk); !strings.Contains(text, want) {
+			t.Errorf("%s: нет %q в %q", date, want, text)
+		}
+	}
 }
