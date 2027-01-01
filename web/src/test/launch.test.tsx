@@ -1,8 +1,9 @@
 import { screen, waitFor } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { expect, it } from 'vitest'
 import { db } from '../mocks/db'
 import { button, nowCard, openApp } from './app'
-import { sent, sentTo } from './server'
+import { sent, sentTo, server } from './server'
 
 const MISSING = '00000000-0000-4000-8000-999999999999'
 const today = () => screen.findByRole('heading', { name: 'Сегодня' })
@@ -46,10 +47,37 @@ it.each(['task=../me', 'activity=1', 'task='])('неверный id (%s) не о
   expect(sent.filter((r) => /^\/(tasks|activities)\//.test(r.path))).toHaveLength(0)
 })
 
-it('?activity с идущим занятием открывает «Сегодня»', async () => {
-  openApp(`/?activity=${activity('Отчёт за квартал').id}&date=2026-12-29`)
+it('?activity с идущим занятием открывает правку идущего отрезка, «Назад» ведёт на «Сегодня»', async () => {
+  const { id } = activity('Отчёт за квартал')
+  const running = db.segments.find((s) => s.end === null)!
+  const user = openApp(`/?activity=${id}&date=2026-12-29`)
+  expect(await screen.findByText('Отчёт за квартал · идёт сейчас')).toBeVisible()
+  expect(location.pathname).toBe(`/segment/${id}/${running.id}`)
+  expect(await button('15 мин назад')).toBeVisible()
+
+  await user.click(await button('‹ Назад'))
   await expectCleanHome()
   await nowCard('Отчёт за квартал')
+})
+
+it('?task при сбое связи открывает карточку с ошибкой и «Повторить»', async () => {
+  const { id } = db.tasks.find((t) => t.title === 'Купить подарки')!
+  server.use(http.get('*/api/v1/tasks/:id', () => HttpResponse.json({}, { status: 503 })))
+  const user = openApp(`/?task=${id}`)
+  const retry = await button('Повторить')
+  expect(location.pathname).toBe(`/task/${id}`)
+  server.resetHandlers()
+  await user.click(retry)
+  expect(await screen.findByLabelText('Название')).toHaveValue('Купить подарки')
+})
+
+it('?activity при сбое связи повторяет запрос и сообщает об ошибке на «Сегодня»', async () => {
+  const { id } = activity('Магазин')
+  server.use(http.get('*/api/v1/activities/:id', () => HttpResponse.error()))
+  openApp(`/?activity=${id}`)
+  expect(await screen.findByText(/Не получилось открыть занятие/)).toBeVisible()
+  expect(await today()).toBeVisible()
+  expect(sentTo('GET', `/activities/${id}`)).toHaveLength(3)
 })
 
 it('?activity с занятием на паузе открывает «Сегодня»', async () => {
