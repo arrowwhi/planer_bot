@@ -31,7 +31,7 @@ CREATE TABLE tasks (
     date             date,
     origin_date      date,
     time             text,
-    duration_minutes int,
+    duration_minutes bigint,
     remind_mode      text NOT NULL DEFAULT 'default',
     remind_minutes   int,
     tags             text[] NOT NULL DEFAULT '{}',
@@ -40,7 +40,8 @@ CREATE TABLE tasks (
     snoozed_until    timestamptz,
     deleted_at       timestamptz,
     created_at       timestamptz NOT NULL,
-    updated_at       timestamptz NOT NULL
+    updated_at       timestamptz NOT NULL,
+    seq              bigint GENERATED ALWAYS AS IDENTITY -- порядок создания: моменты хранятся с точностью до секунды
 );
 CREATE INDEX tasks_user_date_idx ON tasks (user_id, date) WHERE deleted_at IS NULL;
 
@@ -57,7 +58,8 @@ CREATE TABLE recurring (
     snoozed_until  timestamptz,
     deleted_at     timestamptz,
     created_at     timestamptz NOT NULL,
-    updated_at     timestamptz NOT NULL
+    updated_at     timestamptz NOT NULL,
+    seq            bigint GENERATED ALWAYS AS IDENTITY
 );
 CREATE INDEX recurring_user_idx ON recurring (user_id);
 
@@ -68,7 +70,8 @@ CREATE TABLE recurring_entries (
     recurring_id uuid NOT NULL REFERENCES recurring (id) ON DELETE CASCADE,
     date         date NOT NULL,
     comment      text,
-    created_at   timestamptz NOT NULL
+    created_at   timestamptz NOT NULL,
+    seq          bigint GENERATED ALWAYS AS IDENTITY
 );
 CREATE INDEX recurring_entries_idx ON recurring_entries (user_id, recurring_id, date);
 
@@ -81,7 +84,8 @@ CREATE TABLE activities (
     tags         text[] NOT NULL DEFAULT '{}',
     state        text NOT NULL,
     finished_at  timestamptz,
-    created_at   timestamptz NOT NULL
+    created_at   timestamptz NOT NULL,
+    seq          bigint GENERATED ALWAYS AS IDENTITY
 );
 CREATE INDEX activities_user_state_idx ON activities (user_id, state);
 CREATE INDEX activities_task_idx ON activities (task_id);
@@ -94,7 +98,8 @@ CREATE TABLE segments (
     started_at  timestamptz NOT NULL,
     ended_at    timestamptz,
     comment     text,
-    CHECK (ended_at IS NULL OR ended_at > started_at)
+    -- Равенство возможно, если таймер остановили в ту же секунду, что и запустили.
+    CHECK (ended_at IS NULL OR ended_at >= started_at)
 );
 CREATE INDEX segments_user_start_idx ON segments (user_id, started_at);
 CREATE INDEX segments_activity_idx ON segments (activity_id);

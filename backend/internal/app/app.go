@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/arrowwhi/planer_bot/backend/internal/quick"
@@ -26,6 +27,30 @@ type Service struct {
 	Allowed map[int64]bool
 	// Clock подменяется в тестах.
 	Clock func() time.Time
+}
+
+// Connect открывает пул соединений; моменты времени из базы приходят в UTC.
+func Connect(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	cfg.AfterConnect = func(_ context.Context, c *pgx.Conn) error {
+		c.TypeMap().RegisterType(&pgtype.Type{
+			Name: "timestamptz", OID: pgtype.TimestamptzOID,
+			Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},
+		})
+		return nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return pool, nil
 }
 
 // New создаёт сервис с системными часами.
@@ -63,7 +88,9 @@ func (e *ConflictError) Error() string { return e.Message }
 // OverlapError — отрезок пересекается с другими (409 со списком).
 type OverlapError struct{ Conflicts []SegmentConflict }
 
-func (e *OverlapError) Error() string { return "отрезок пересекается с другими" }
+func (e *OverlapError) Error() string {
+	return "отрезок пересекается с другими"
+}
 
 // Opt — поле JSON, для которого важно отличать «не передано», null и значение.
 type Opt[T any] struct {
@@ -181,25 +208,43 @@ func validTitle(v string) (string, *ValidationError) {
 	return v, nil
 }
 
+// normalizeTag приводит тег из запроса к хранимому виду.
+func normalizeTag(t string) string {
+	if out := quick.NormalizeTags([]string{t}); len(out) > 0 {
+		return out[0]
+	}
+	return ""
+}
+
+// cleanComment обрезает пробелы; пустой комментарий хранится как null.
+func cleanComment(c string) *string {
+	c = strings.TrimSpace(c)
+	if c == "" {
+		return nil
+	}
+	return &c
+}
+
+// notNull запрещает null в поле, которое в контракте не nullable.
+func notNull[T any](field string, o Opt[T]) error {
+	if o.Null {
+		return invalid(field, "Поле не может быть null")
+	}
+	return nil
+}
+
 func validTags(in []string) ([]string, *ValidationError) {
 	for _, t := range in {
 		if strings.ContainsAny(strings.TrimSpace(t), " \t\n") {
 			return nil, invalid("tags", "Тег не может содержать пробелы")
 		}
-		if utf8.RuneCountInString(t) > 50 {
-			return nil, invalid("tags", "Тег длиннее 50 символов")
-		}
 	}
-	out := quick.NormalizeTags(in)
-	if len(out) > 20 {
-		return nil, invalid("tags", "Не больше 20 тегов")
-	}
-	return out, nil
+	return quick.NormalizeTags(in), nil
 }
 
 var remindValues = map[int]bool{5: true, 10: true, 30: true, 60: true, 120: true, 180: true}
 
-// remindInput — общая часть правил напоминания у дела и регулярного дела.
+// applyRemind — общая часть правил напоминания у дела и регулярного дела.
 func applyRemind(mode *string, minutes **int, inMode Opt[string], inMinutes Opt[int]) *ValidationError {
 	if inMode.Set {
 		if inMode.Null || (inMode.Value != "default" && inMode.Value != "off" && inMode.Value != "custom") {
@@ -252,15 +297,34 @@ func likePattern(q string, prefixOnly bool) string {
 	return "%" + q + "%"
 }
 
-func encodeCursor(offset int) *string {
-	s := strconv.Itoa(offset)
-	return &s
+// List — страница списка.
+type List[T any] struct {
+	Items      []T     `json:"items"`
+	NextCursor *string `json:"next_cursor"`
+}
+
+// paginate собирает страницу из выборки, в которой запрошена одна лишняя строка.
+func paginate[T any](rows []T, p Page) *List[T] {
+	l := &List[T]{Items: rows}
+	if len(rows) > p.Limit {
+		l.Items = rows[:p.Limit]
+		c := strconv.Itoa(p.Offset + p.Limit)
+		l.NextCursor = &c
+	}
+	if l.Items == nil {
+		l.Items = []T{}
+	}
+	return l
 }
 
 // Page — постраничный вывод: limit 1..200 (по умолчанию 50) и непрозрачный курсор.
 type Page struct {
 	Limit  int
 	Offset int
+}
+
+func (p Page) sql(a *sqlArgs) string {
+	return " LIMIT " + a.add(p.Limit+1) + " OFFSET " + a.add(p.Offset)
 }
 
 // ParsePage разбирает limit и cursor из запроса.
