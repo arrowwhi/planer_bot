@@ -1655,6 +1655,7 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        /** @description У дела без даты (в копилке) не может быть времени и длительности, иначе сервер ответит 422. */
         TaskCreate: {
             title: string;
             /**
@@ -1669,7 +1670,11 @@ export interface components {
             remind_minutes?: (number & components["schemas"]["RemindMinutes"]) | null;
             tags?: string[];
         };
-        /** @description Передаются только изменяемые поля */
+        /**
+         * @description Передаются только изменяемые поля. У дела без даты (в копилке) не может быть времени и
+         *     длительности: при переносе в копилку передавай `date`, `time` и `duration_minutes` равными `null`,
+         *     иначе сервер ответит 422.
+         */
         TaskPatch: {
             title?: string;
             /** Format: date */
