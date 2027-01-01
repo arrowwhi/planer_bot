@@ -316,14 +316,28 @@ func (s *Service) AddEntry(ctx context.Context, u *User, recurringID string, in 
 		}
 		date = in.Date.Value
 	}
-	var id string
-	err := s.DB.QueryRow(ctx, `INSERT INTO recurring_entries (user_id, recurring_id, date, comment, created_at)
-		VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
-		u.ID, recurringID, date, cleanComment(in.Comment.Value), now).Scan(&id)
-	if err != nil {
-		return nil, err
-	}
-	return getEntry(ctx, s.DB, u, recurringID, id)
+	var out *RecurringEntry
+	err := s.tx(ctx, u.ID, func(tx pgx.Tx) error {
+		var id string
+		err := tx.QueryRow(ctx, `INSERT INTO recurring_entries (user_id, recurring_id, date, comment, created_at)
+			VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
+			u.ID, recurringID, date, cleanComment(in.Comment.Value), now).Scan(&id)
+		if err != nil {
+			return err
+		}
+		if err := clearRecurringSnooze(ctx, tx, u, recurringID); err != nil {
+			return err
+		}
+		out, err = getEntry(ctx, tx, u, recurringID, id)
+		return err
+	})
+	return out, err
+}
+
+// clearRecurringSnooze снимает отложенное напоминание: подход начат или уже отмечен.
+func clearRecurringSnooze(ctx context.Context, tx pgx.Tx, u *User, id string) error {
+	_, err := tx.Exec(ctx, `UPDATE recurring SET snoozed_until = NULL WHERE user_id = $1 AND id = $2`, u.ID, id)
+	return err
 }
 
 // EntryPatch — новый комментарий подхода; поле обязательно, null очищает.

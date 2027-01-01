@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Состояния занятия.
@@ -75,7 +76,22 @@ func (a *Activity) secondsIn(from, to, now time.Time) int {
 
 // queryActivities выбирает занятия вместе с отрезками; $1 в args — пользователь.
 // У занятия удалённого дела task_id отдаётся как null, связь в базе остаётся.
-func queryActivities(ctx context.Context, q querier, u *User, now time.Time, args *sqlArgs, tail string) ([]Activity, error) {
+//
+// Занятия и отрезки читаются двумя запросами, поэтому вне транзакции нужен общий снимок:
+// иначе отрезок, удалённый между запросами, даст несогласованное занятие.
+func queryActivities(ctx context.Context, q querier, u *User, now time.Time, args *sqlArgs, tail string) (list []Activity, err error) {
+	pool, ok := q.(*pgxpool.Pool)
+	if !ok {
+		return readActivities(ctx, q, u, now, args, tail)
+	}
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		list, err = readActivities(ctx, tx, u, now, args, tail)
+		return err
+	})
+	return list, err
+}
+
+func readActivities(ctx context.Context, q querier, u *User, now time.Time, args *sqlArgs, tail string) ([]Activity, error) {
 	rows, err := q.Query(ctx, `
 		SELECT a.id::text, a.title, CASE WHEN t.deleted_at IS NULL THEN a.task_id::text END, a.recurring_id::text,
 			a.tags, a.state, r.note, a.finished_at, a.created_at
@@ -293,7 +309,7 @@ func (s *Service) Start(ctx context.Context, u *User, in ActivityStart) (*StartR
 		}
 		if existing != nil && existing.State == StateRunning {
 			out.Activity = existing
-			return nil
+			return clearSnooze(ctx, tx, u, existing)
 		}
 		if cur != nil {
 			if err := stop(ctx, tx, u, cur, now, Opt[string]{}, false); err != nil {
@@ -318,13 +334,28 @@ func (s *Service) Start(ctx context.Context, u *User, in ActivityStart) (*StartR
 		if _, err := tx.Exec(ctx, `INSERT INTO segments (user_id, activity_id, started_at) VALUES ($1, $2, $3)`, u.ID, id, now); err != nil {
 			return err
 		}
-		out.Activity, err = getActivity(ctx, tx, u, now, id)
-		return err
+		if out.Activity, err = getActivity(ctx, tx, u, now, id); err != nil {
+			return err
+		}
+		return clearSnooze(ctx, tx, u, out.Activity)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// clearSnooze снимает отложенное напоминание с дела или регулярного дела, которое начали.
+func clearSnooze(ctx context.Context, tx pgx.Tx, u *User, a *Activity) error {
+	if a.TaskID != nil {
+		if _, err := tx.Exec(ctx, `UPDATE tasks SET snoozed_until = NULL WHERE user_id = $1 AND id = $2`, u.ID, *a.TaskID); err != nil {
+			return err
+		}
+	}
+	if a.RecurringID != nil {
+		return clearRecurringSnooze(ctx, tx, u, *a.RecurringID)
+	}
+	return nil
 }
 
 // startTarget находит занятие для продолжения либо описывает новое (название, теги, связи).

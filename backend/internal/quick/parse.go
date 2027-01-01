@@ -13,6 +13,16 @@ import (
 // DateLayout — формат календарной даты в API.
 const DateLayout = "2006-01-02"
 
+// Допустимые годы. Верхняя граница на год меньше 9999, чтобы соседние дни и конец недели
+// оставались датами из четырёх цифр года.
+const (
+	minYear = 1970
+	maxYear = 9998
+)
+
+// ValidYear сообщает, принимает ли сервис даты этого года.
+func ValidYear(y int) bool { return y >= minYear && y <= maxYear }
+
 // Коды ошибок разбора из контракта.
 const (
 	ErrEmptyTitle   = "empty_title"
@@ -234,6 +244,9 @@ func parseDateToken(tok string, today time.Time) (d time.Time, ok, valid bool) {
 	explicitYear := m[3] != ""
 	if explicitYear {
 		year, _ = strconv.Atoi(m[3])
+		if !ValidYear(year) {
+			return time.Time{}, true, false
+		}
 	}
 	d = time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
 	if d.Day() != day || int(d.Month()) != month {

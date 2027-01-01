@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -132,13 +133,20 @@ func (s *Service) activitiesBetween(ctx context.Context, u *User, now, from, to 
 	if err != nil {
 		return nil, err
 	}
+	return keepSegments(list, from, to, now), nil
+}
+
+// keepSegments оставляет занятиям только отрезки внутри [from, to), отбрасывает занятия
+// без таких отрезков и сортирует остальные по началу первого.
+func keepSegments(list []Activity, from, to, now time.Time) []Activity {
 	for i := range list {
 		list[i].Segments = slices.DeleteFunc(list[i].Segments, func(g Segment) bool {
 			return !g.StartedAt.Before(to) || !g.end(now).After(from) && g.StartedAt.Before(from)
 		})
 	}
+	list = slices.DeleteFunc(list, func(a Activity) bool { return len(a.Segments) == 0 })
 	slices.SortStableFunc(list, func(a, b Activity) int { return a.Segments[0].StartedAt.Compare(b.Segments[0].StartedAt) })
-	return list, nil
+	return list
 }
 
 // TagTime — время по тегу; nil — занятия без тегов.
@@ -296,9 +304,6 @@ type Suggestions struct {
 	History []SuggestionItem `json:"history"`
 }
 
-// historyLimit — сколько последних подходящих занятий просматривать для вариантов из истории.
-const historyLimit = 500
-
 // Suggest — варианты для старта занятия; q — подстрока названия.
 func (s *Service) Suggest(ctx context.Context, u *User, q string) (*Suggestions, error) {
 	q = strings.ToLower(strings.TrimSpace(q))
@@ -342,6 +347,10 @@ func (s *Service) Suggest(ctx context.Context, u *User, q string) (*Suggestions,
 		return nil, err
 	}
 	for _, t := range backlog {
+		// Дело с незавершённым занятием уже есть среди занятий на паузе или идёт сейчас.
+		if t.ActivityState != nil {
+			continue
+		}
 		add(&out.Backlog, SuggestionItem{Kind: "task", ID: &t.ID, Title: t.Title, Tags: t.Tags})
 	}
 
@@ -353,43 +362,36 @@ func (s *Service) Suggest(ctx context.Context, u *User, q string) (*Suggestions,
 	return out, nil
 }
 
-// history — завершённые самостоятельные занятия, по одному варианту на название.
+// history — завершённые занятия, по одному варианту на название; теги и дата — от последнего.
 // Сравнение через правила ICU, чтобы регистр кириллицы не зависел от локали базы.
 func (s *Service) history(ctx context.Context, u *User, q string) ([]SuggestionItem, error) {
-	now := s.Now()
-	args := userArgs(u)
-	acts, err := queryActivities(ctx, s.DB, u, now, args, `AND a.state = 'finished' AND a.task_id IS NULL AND a.recurring_id IS NULL
-		AND lower(a.title COLLATE "und-x-icu") LIKE `+args.add(likePattern(q, false))+` ORDER BY a.seq DESC LIMIT `+args.add(historyLimit))
+	rows, err := s.DB.Query(ctx, `
+		SELECT title, tags, ended_at, typical FROM (
+			SELECT DISTINCT ON (key) title, tags, ended_at, moment, seq,
+				(avg(seconds) OVER (PARTITION BY key))::bigint AS typical
+			FROM (
+				SELECT a.title, a.tags, a.seq, lower(a.title COLLATE "und-x-icu") AS key, g.ended_at, g.seconds,
+					COALESCE(g.ended_at, a.created_at) AS moment
+				FROM activities a
+				LEFT JOIN LATERAL (SELECT max(s.ended_at) AS ended_at, sum(extract(epoch FROM s.ended_at - s.started_at)) AS seconds
+					FROM segments s WHERE s.activity_id = a.id) g ON true
+				WHERE a.user_id = $1 AND a.state = 'finished'
+			) x WHERE key LIKE $2
+			ORDER BY key, moment DESC, seq DESC
+		) y ORDER BY moment DESC, seq DESC`, u.ID, likePattern(q, false))
 	if err != nil {
 		return nil, err
 	}
-	slices.SortStableFunc(acts, func(a, b Activity) int { return lastMoment(&b, now).Compare(lastMoment(&a, now)) })
-
-	type group struct{ item, count, seconds int }
-	out := []SuggestionItem{}
-	groups := map[string]*group{}
-	for i := range acts {
-		a := &acts[i]
-		key := strings.ToLower(a.Title)
-		g := groups[key]
-		if g == nil {
-			g = &group{item: len(out)}
-			groups[key] = g
-			it := SuggestionItem{Kind: "history", Title: a.Title, Tags: a.Tags}
-			if last := a.Last(); last != nil {
-				d := u.DateOf(last.end(now))
-				it.LastUsed = &d
-			}
-			out = append(out, it)
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (SuggestionItem, error) {
+		it := SuggestionItem{Kind: "history"}
+		var ended *time.Time
+		err := r.Scan(&it.Title, &it.Tags, &ended, &it.TypicalSeconds)
+		if ended != nil {
+			d := u.DateOf(*ended)
+			it.LastUsed = &d
 		}
-		if a.SegmentsCount > 0 {
-			g.count++
-			g.seconds += a.TotalSeconds
-			avg := g.seconds / g.count
-			out[g.item].TypicalSeconds = &avg
-		}
-	}
-	return out, nil
+		return it, err
+	})
 }
 
 // EveningReport — данные вечернего итога.
@@ -456,8 +458,17 @@ func (s *Service) ReleaseNotification(ctx context.Context, u *User, key string) 
 	return err
 }
 
-// PurgeNotifications удаляет записи старше age.
-func (s *Service) PurgeNotifications(ctx context.Context, age time.Duration) error {
-	_, err := s.DB.Exec(ctx, `DELETE FROM notifications WHERE sent_at < $1`, s.Now().Add(-age))
-	return err
+// ClaimUpdate отмечает обновление Telegram принятым; false — его уже доставляли.
+func (s *Service) ClaimUpdate(ctx context.Context, updateID int64) (bool, error) {
+	tag, err := s.DB.Exec(ctx, `INSERT INTO telegram_updates (update_id, received_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		updateID, s.Now())
+	return tag.RowsAffected() == 1, err
+}
+
+// Purge удаляет служебные записи старше age: отправленные уведомления и принятые обновления Telegram.
+func (s *Service) Purge(ctx context.Context, age time.Duration) error {
+	before := s.Now().Add(-age)
+	_, err := s.DB.Exec(ctx, `DELETE FROM notifications WHERE sent_at < $1`, before)
+	_, err2 := s.DB.Exec(ctx, `DELETE FROM telegram_updates WHERE received_at < $1`, before)
+	return errors.Join(err, err2)
 }

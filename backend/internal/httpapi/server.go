@@ -152,9 +152,10 @@ func writeError(w http.ResponseWriter, err error) {
 		status, body = http.StatusUnauthorized, errorBody{Code: "unauthorized", Message: "Нет или неверная авторизация"}
 	case errors.Is(err, app.ErrForbidden):
 		status, body = http.StatusForbidden, errorBody{Code: "forbidden", Message: "Доступ закрыт"}
-	case errors.As(err, &pgErr) && pgErr.Code == "22021":
-		// Нулевой байт или битый UTF-8 в строке PostgreSQL не примет.
-		status, body = http.StatusUnprocessableEntity, errorBody{Code: "validation", Message: "Недопустимые символы в тексте"}
+	case errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "22"):
+		// Класс 22 — ошибки данных: нулевой байт в строке, неверный формат, выход за диапазон.
+		slog.Warn("PostgreSQL не принял данные запроса", "code", pgErr.Code, "err", err)
+		status, body = http.StatusUnprocessableEntity, errorBody{Code: "validation", Message: "Недопустимое значение в запросе"}
 	case errors.Is(err, context.Canceled):
 		// Клиент ушёл, отвечать некому.
 	default:

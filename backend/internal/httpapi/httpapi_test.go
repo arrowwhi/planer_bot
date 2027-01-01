@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +12,8 @@ import (
 
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/arrowwhi/planer_bot/backend/internal/app"
 )
@@ -83,6 +86,16 @@ func TestStatic(t *testing.T) {
 		h.ServeHTTP(w, httptest.NewRequest(c.method, c.path, http.NoBody))
 		if w.Code != c.status || !strings.Contains(w.Body.String(), c.body) || w.Header().Get("Cache-Control") != c.cache {
 			t.Errorf("%s %s: %d %q %q", c.method, c.path, w.Code, w.Body, w.Header().Get("Cache-Control"))
+		}
+	}
+}
+
+func TestPostgresDataErrorsAreValidation(t *testing.T) {
+	for code, want := range map[string]int{"22003": 422, "22007": 422, "22P02": 422, "22021": 422, "40001": 500} {
+		w := httptest.NewRecorder()
+		writeError(w, fmt.Errorf("запрос: %w", &pgconn.PgError{Code: code}))
+		if w.Code != want {
+			t.Errorf("%s: %d вместо %d", code, w.Code, want)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/arrowwhi/planer_bot/backend/internal/quick"
 	"github.com/arrowwhi/planer_bot/backend/internal/timeline"
 )
 
@@ -36,6 +37,8 @@ type SegmentPatch = SegmentCreate
 // checkBounds проверяет границы; end == nil — отрезок идёт.
 func checkBounds(start time.Time, end *time.Time, now time.Time) error {
 	switch {
+	case !quick.ValidYear(start.UTC().Year()):
+		return invalid("started_at", "Слишком давняя дата")
 	case start.After(now):
 		return invalid("started_at", "Начало не может быть в будущем")
 	case end != nil && end.After(now):

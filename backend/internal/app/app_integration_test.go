@@ -380,6 +380,8 @@ func TestTaskRules(t *testing.T) {
 		"null вместо тегов":    {Title: "а", Tags: app.Null[[]string]()},
 		"название 201 символ":  {Title: string(make([]rune, 201))},
 		"null вместо режима":   {Title: "а", RemindMode: app.Null[string]()},
+		"год 0000":             {Title: "а", Date: app.Val("0000-01-01")},
+		"год 9999":             {Title: "а", Date: app.Val("9999-12-31")},
 		"отрицательные минуты": {Title: "а", DurationMinutes: app.Val(-5)},
 	} {
 		if _, err := s.CreateTask(ctx, u, in); !isInvalid(err) {
@@ -473,6 +475,7 @@ func TestSegmentOverlapReject(t *testing.T) {
 		"пустой":              span(7, 0, 7, 0),
 		"в будущем":           span(11, 0, 13, 0),
 		"нет конца":           {StartedAt: app.Val(utc(5, 0))},
+		"год 0000":            {StartedAt: app.Val(time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC)), EndedAt: app.Val(utc(7, 0))},
 	} {
 		if _, err := s.AddSegment(ctx, u, report.ID, in, true); !isInvalid(err) {
 			t.Errorf("%s: %v", name, err)

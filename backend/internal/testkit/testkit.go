@@ -136,10 +136,15 @@ type Telegram struct {
 	Answers  []string
 	// Err возвращает SendMessage вместо отправки.
 	Err error
+	// OnSend вызывается перед отправкой; тест может в нём запаниковать.
+	OnSend func(chatID int64)
 }
 
 // SendMessage запоминает сообщение.
 func (f *Telegram) SendMessage(_ context.Context, chatID int64, html string, kb telegram.Keyboard) error {
+	if f.OnSend != nil {
+		f.OnSend(chatID)
+	}
 	if f.Err != nil {
 		return f.Err
 	}

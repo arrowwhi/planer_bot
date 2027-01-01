@@ -24,19 +24,27 @@ type env struct {
 	u     *app.User
 	tg    *testkit.Telegram
 	b     *bot.Bot
+	last  int64 // update_id последнего обновления
+}
+
+// handle передаёт боту новое обновление.
+func (e *env) handle(upd *telegram.Update) {
+	e.last++
+	upd.UpdateID = e.last
+	e.b.Handle(ctx, upd)
 }
 
 func setup(t *testing.T) *env {
 	s, clock := testkit.Service(t)
 	tg := &testkit.Telegram{}
-	return &env{t, s, clock, testkit.User(t, s, testkit.Alice), tg, &bot.Bot{Service: s, Telegram: tg, PublicURL: "https://planner.example"}}
+	return &env{t: t, s: s, clock: clock, u: testkit.User(t, s, testkit.Alice), tg: tg, b: &bot.Bot{Service: s, Telegram: tg, PublicURL: "https://planner.example"}}
 }
 
 // say отправляет боту сообщение и возвращает ответ.
 func (e *env) say(from int64, text string) testkit.Sent {
 	e.t.Helper()
 	before := len(e.tg.Messages)
-	e.b.Handle(ctx, &telegram.Update{Message: &telegram.Message{
+	e.handle(&telegram.Update{Message: &telegram.Message{
 		MessageID: 1, From: &telegram.User{ID: from, FirstName: "Тест"}, Chat: telegram.Chat{ID: from, Type: "private"}, Text: text,
 	}})
 	if len(e.tg.Messages) != before+1 {
@@ -55,7 +63,7 @@ func (e *env) press(from int64, m testkit.Sent, button string) string {
 	if data == "" || len(data) > 64 {
 		e.t.Fatalf("callback_data %q", data)
 	}
-	e.b.Handle(ctx, &telegram.Update{CallbackQuery: &telegram.CallbackQuery{
+	e.handle(&telegram.Update{CallbackQuery: &telegram.CallbackQuery{
 		ID: "q", From: telegram.User{ID: from, FirstName: "Тест"}, Data: data,
 		Message: &telegram.Message{MessageID: 7, Chat: telegram.Chat{ID: from, Type: "private"}, Text: reTag.ReplaceAllString(m.Text, "")},
 	}})
@@ -138,7 +146,7 @@ func TestAccessAndChats(t *testing.T) {
 		t.Errorf("пользователей %d, %v", n, err)
 	}
 	before := len(e.tg.Messages)
-	e.b.Handle(ctx, &telegram.Update{Message: &telegram.Message{From: &telegram.User{ID: testkit.Alice}, Chat: telegram.Chat{ID: -5, Type: "group"}, Text: "Дело"}})
+	e.handle(&telegram.Update{Message: &telegram.Message{From: &telegram.User{ID: testkit.Alice}, Chat: telegram.Chat{ID: -5, Type: "group"}, Text: "Дело"}})
 	if len(e.tg.Messages) != before || len(e.tasks()) != 0 {
 		t.Error("группы бот не обслуживает")
 	}
@@ -268,4 +276,14 @@ func TestUpdateDecoding(t *testing.T) {
 	if err != nil || u.CallbackQuery.Message.MessageID != 3 || u.CallbackQuery.From.ID != 1001 {
 		t.Errorf("%+v %v", u, err)
 	}
+}
+
+func TestPanicDoesNotEscapeHandle(t *testing.T) {
+	e := setup(t)
+	e.tg.OnSend = func(int64) { panic("сбой") }
+	e.handle(&telegram.Update{Message: &telegram.Message{
+		From: &telegram.User{ID: testkit.Alice}, Chat: telegram.Chat{ID: testkit.Alice, Type: "private"}, Text: "/now",
+	}})
+	e.tg.OnSend = nil
+	e.contains(e.say(testkit.Alice, "/now").Text, "ничего не идёт")
 }

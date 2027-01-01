@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"github.com/arrowwhi/planer_bot/backend/internal/app"
@@ -42,8 +43,13 @@ func (n *Notifier) Run(ctx context.Context) {
 	}
 }
 
-// Tick проверяет всех пользователей; ошибка по одному не мешает остальным.
+// Tick проверяет всех пользователей; ошибка или паника по одному не мешает остальным.
 func (n *Notifier) Tick(ctx context.Context) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("планировщик: паника", "panic", p, "stack", string(debug.Stack()))
+		}
+	}()
 	users, err := n.Service.Users(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -60,8 +66,8 @@ func (n *Notifier) Tick(ctx context.Context) {
 		}
 	}
 	if now := n.Service.Now(); now.Sub(n.purgedAt) >= purgeInterval {
-		if err := n.Service.PurgeNotifications(ctx, keepFor); err != nil {
-			slog.Error("планировщик: не удалось очистить журнал уведомлений", "err", err)
+		if err := n.Service.Purge(ctx, keepFor); err != nil {
+			slog.Error("планировщик: не удалось удалить старые служебные записи", "err", err)
 			return
 		}
 		n.purgedAt = now
@@ -69,7 +75,12 @@ func (n *Notifier) Tick(ctx context.Context) {
 }
 
 // user выполняет проверки независимо: сбой одной не отменяет другие.
-func (n *Notifier) user(ctx context.Context, u *app.User) error {
+func (n *Notifier) user(ctx context.Context, u *app.User) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("паника: %v\n%s", p, debug.Stack())
+		}
+	}()
 	if err := n.Service.CarryOver(ctx, u); err != nil {
 		return err
 	}
@@ -109,7 +120,7 @@ func (n *Notifier) timer(ctx context.Context, u *app.User) error {
 		return nil
 	}
 	text, kb := bot.TimerMessage(a, g.StartedAt, now, u.Loc(), n.PublicURL)
-	return n.send(ctx, u, fmt.Sprintf("timer:%s:%d", g.ID, count), text, kb)
+	return n.send(ctx, u, fmt.Sprintf("timer:%s:%d:%d", g.ID, *hours, count), text, kb)
 }
 
 func (n *Notifier) morning(ctx context.Context, u *app.User) error {

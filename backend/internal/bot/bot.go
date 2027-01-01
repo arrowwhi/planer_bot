@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -39,9 +40,21 @@ type Bot struct {
 	PublicURL string
 }
 
-// Handle обрабатывает одно обновление. Ошибки уходят в лог, Telegram о них не узнаёт.
+// Handle обрабатывает одно обновление. Ошибки и паники уходят в лог, Telegram о них не узнаёт.
+// Повторно доставленное обновление пропускается.
 func (b *Bot) Handle(ctx context.Context, upd *telegram.Update) {
-	var err error
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("паника при обработке обновления Telegram", "update_id", upd.UpdateID, "panic", p, "stack", string(debug.Stack()))
+		}
+	}()
+	fresh, err := b.Service.ClaimUpdate(ctx, upd.UpdateID)
+	if err != nil {
+		// Без отметки всё равно отвечаем: человек увидит хотя бы сообщение о сбое.
+		slog.Error("не удалось отметить обновление Telegram", "update_id", upd.UpdateID, "err", err)
+	} else if !fresh {
+		return
+	}
 	switch {
 	case upd.Message != nil && upd.Message.From != nil && upd.Message.Chat.Type == "private" && upd.Message.Text != "":
 		err = b.message(ctx, upd.Message)
@@ -145,8 +158,7 @@ func (b *Bot) now(ctx context.Context, u *app.User) (string, telegram.Keyboard, 
 	if err != nil {
 		return "", nil, err
 	}
-	if cur != nil {
-		g := cur.Last()
+	if g := last(cur); g != nil {
 		text := fmt.Sprintf("<b>Сейчас: %s</b>\nИдёт %s, с %s", Esc(cur.Title, 200), Spent(g.Seconds),
 			clock(g.StartedAt, b.Service.Now(), u.Loc()))
 		if cur.SegmentsCount > 1 {
@@ -175,6 +187,14 @@ func (b *Bot) stopCurrent(ctx context.Context, u *app.User, finish bool) (string
 		return "", nil, err
 	}
 	return "<b>" + stopped(a) + ": " + Esc(a.Title, 200) + "</b>\nВсего " + Spent(a.TotalSeconds), nil, nil
+}
+
+// last — последний отрезок; nil, если занятия или отрезков нет.
+func last(a *app.Activity) *app.Segment {
+	if a == nil {
+		return nil
+	}
+	return a.Last()
 }
 
 func stopped(a *app.Activity) string {
@@ -304,7 +324,10 @@ func (b *Bot) start(ctx context.Context, u *app.User, in app.ActivityStart) (str
 	if err != nil {
 		return "", err
 	}
-	text := "Начато в " + res.Activity.Last().StartedAt.In(u.Loc()).Format("15:04")
+	text := "Начато"
+	if g := last(res.Activity); g != nil {
+		text += " в " + g.StartedAt.In(u.Loc()).Format("15:04")
+	}
 	if res.Paused != nil {
 		text += ". " + stopped(res.Paused) + ": " + res.Paused.Title
 	}

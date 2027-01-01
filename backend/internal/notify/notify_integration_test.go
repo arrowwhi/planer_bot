@@ -146,13 +146,81 @@ func TestPurge(t *testing.T) {
 	s, clock, u, _, n := setup(t)
 	_, err := s.ClaimNotification(ctx, u, "старый")
 	check(t, err)
+	_, err = s.ClaimUpdate(ctx, 1)
+	check(t, err)
 	clock.Add(31 * 24 * time.Hour)
 	_, err = s.ClaimNotification(ctx, u, "новый")
 	check(t, err)
 	n.Tick(ctx)
+	// Старая отметка обновления удалена, поэтому тот же номер снова считается новым.
+	fresh, err := s.ClaimUpdate(ctx, 1)
+	check(t, err)
+	if !fresh {
+		t.Error("старые отметки обновлений должны удаляться")
+	}
 	for key, want := range map[string]bool{"старый": false, "новый": true} {
 		if got, err := s.NotificationSent(ctx, u, key); err != nil || got != want {
 			t.Errorf("%s: %v %v", key, got, err)
 		}
+	}
+}
+
+func TestPanicForOneUserDoesNotStopOthers(t *testing.T) {
+	s, clock, alice, tg, n := setup(t)
+	bob := testkit.User(t, s, testkit.Bob)
+	for _, u := range []*app.User{alice, bob} {
+		_, err := s.CreateTask(ctx, u, app.TaskCreate{Title: "Врач", Time: app.Val("15:00")})
+		check(t, err)
+	}
+	// Паникует на том, кого обработают первым, кем бы он ни был.
+	var first int64
+	tg.OnSend = func(chatID int64) {
+		if first == 0 {
+			first = chatID
+		}
+		if chatID == first {
+			panic("сбой")
+		}
+	}
+	clock.Set(local(31, 14, 50, 0))
+	n.Tick(ctx)
+	if len(tg.Messages) != 1 || tg.Messages[0].ChatID == first {
+		t.Errorf("второй пользователь должен получить напоминание: %+v", tg.Messages)
+	}
+}
+
+func TestSnoozeSurvivesMidnight(t *testing.T) {
+	s, clock, u, tg, n := setup(t)
+	task, err := s.CreateTask(ctx, u, app.TaskCreate{Title: "Таблетка", Time: app.Val("23:55"), RemindMinutes: app.Val(5)})
+	check(t, err)
+	clock.Set(local(31, 23, 55, 0))
+	n.Tick(ctx)
+	check(t, s.SnoozeTask(ctx, u, task.ID, clock.Now().Add(10*time.Minute)))
+	tg.Messages = nil
+	for range 12 {
+		clock.Add(time.Minute)
+		n.Tick(ctx)
+	}
+	if len(tg.Messages) != 1 || !strings.Contains(tg.Messages[0].Text, "Напоминание: Таблетка") || !strings.Contains(tg.Messages[0].Text, "31 декабря, 23:55") {
+		t.Fatalf("%+v", tg.Messages)
+	}
+	if got, err := s.Task(ctx, u, task.ID); err != nil || *got.Date != "2027-01-01" {
+		t.Errorf("дело должно перенестись: %+v %v", got, err)
+	}
+}
+
+func TestTimerThresholdChange(t *testing.T) {
+	s, clock, u, tg, n := setup(t)
+	title := "Отчёт"
+	_, err := s.Start(ctx, u, app.ActivityStart{Title: &title})
+	check(t, err)
+	clock.Add(3 * time.Hour)
+	n.Tick(ctx)
+	_, err = s.PatchSettings(ctx, u, app.SettingsPatch{TimerReminderHours: app.Val(2)})
+	check(t, err)
+	n.Tick(ctx)
+	n.Tick(ctx)
+	if len(tg.Messages) != 2 {
+		t.Errorf("после смены порога нужно своё напоминание: %+v", tg.Messages)
 	}
 }

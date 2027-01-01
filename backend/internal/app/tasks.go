@@ -63,9 +63,10 @@ type TaskFilter struct {
 	Tag     string
 }
 
-// CarryOver переносит невыполненные дела прошлых дней на сегодня.
+// CarryOver переносит невыполненные дела прошлых дней на сегодня. Отложенное напоминание
+// остаётся: его могли отложить через полночь.
 func (s *Service) CarryOver(ctx context.Context, u *User) error {
-	_, err := s.DB.Exec(ctx, `UPDATE tasks SET date = $2, snoozed_until = NULL
+	_, err := s.DB.Exec(ctx, `UPDATE tasks SET date = $2
 		WHERE user_id = $1 AND status = 'open' AND deleted_at IS NULL AND date < $2`, u.ID, u.DateOf(s.Now()))
 	return err
 }
@@ -330,11 +331,11 @@ func (s *Service) RestoreTask(ctx context.Context, u *User, id string) (*Task, e
 	return s.Task(ctx, u, id)
 }
 
-// completeTask отмечает дело выполненным и завершает его незавершённые занятия.
+// completeTask отмечает дело выполненным и завершает его незавершённые занятия. У уже
+// выполненного дела статус и время не меняются, но занятия завершаются.
 func completeTask(ctx context.Context, tx pgx.Tx, u *User, id string, now time.Time) error {
-	tag, err := tx.Exec(ctx, `UPDATE tasks SET status = 'done', completed_at = $3, updated_at = $3, snoozed_until = NULL
-		WHERE user_id = $1 AND id = $2 AND status = 'open' AND deleted_at IS NULL`, u.ID, id, now)
-	if err != nil || tag.RowsAffected() == 0 {
+	if _, err := tx.Exec(ctx, `UPDATE tasks SET status = 'done', completed_at = $3, updated_at = $3, snoozed_until = NULL
+		WHERE user_id = $1 AND id = $2 AND status = 'open' AND deleted_at IS NULL`, u.ID, id, now); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE segments SET ended_at = GREATEST($3, started_at)
@@ -342,7 +343,7 @@ func completeTask(ctx context.Context, tx pgx.Tx, u *User, id string, now time.T
 		u.ID, id, now); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE activities SET state = 'finished', finished_at = $3
+	_, err := tx.Exec(ctx, `UPDATE activities SET state = 'finished', finished_at = $3
 		WHERE user_id = $1 AND task_id = $2 AND state <> 'finished'`, u.ID, id, now)
 	return err
 }

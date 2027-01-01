@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -179,4 +180,10 @@ func TestReminderTexts(t *testing.T) {
 	if len(kb) != 3 || len(kb[1]) != 2 || kb[1][0].Text != "Закончил в 15:00" || kb[2][0].WebApp.URL != "https://planner.example/?activity=a" {
 		t.Errorf("%+v", kb)
 	}
+}
+
+func TestTickSurvivesPanic(t *testing.T) {
+	// Сервис без базы паникует на первом же запросе.
+	n := &Notifier{Service: app.New(nil, nil)}
+	n.Tick(context.Background())
 }

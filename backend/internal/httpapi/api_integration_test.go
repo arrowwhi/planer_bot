@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/arrowwhi/planer_bot/backend/internal/app"
+	"github.com/arrowwhi/planer_bot/backend/internal/bot"
 	"github.com/arrowwhi/planer_bot/backend/internal/httpapi"
 	"github.com/arrowwhi/planer_bot/backend/internal/telegram"
 	"github.com/arrowwhi/planer_bot/backend/internal/testkit"
@@ -435,5 +436,67 @@ func TestWebhook(t *testing.T) {
 	}
 	if w := c.do("", "POST", "/telegram/webhook/hook-secret", `мусор`); w.Code != 200 {
 		t.Errorf("повторять неразборчивое обновление незачем: %d", w.Code)
+	}
+}
+
+// TestDataErrorsAre422 проверяет, что негодные значения не доходят до базы ошибкой 500.
+func TestDataErrorsAre422(t *testing.T) {
+	c := setup(t)
+	id := c.call(201, "POST", "/tasks", `{"title":"Дело"}`)["id"].(string)
+	rec := c.call(201, "POST", "/recurring", `{"title":"Зарядка"}`)["id"].(string)
+	act := get(c.call(200, "POST", "/activities/start", `{"title":"Обед"}`), "activity", "id").(string)
+	for _, date := range []string{"0000-01-01", "1969-12-31", "9999-12-31"} {
+		c.call(422, "POST", "/tasks", `{"title":"а","date":"`+date+`"}`)
+		c.call(422, "PATCH", "/tasks/"+id, `{"date":"`+date+`"}`)
+		c.call(422, "POST", "/recurring/"+rec+"/entries", `{"date":"`+date+`"}`)
+		for _, path := range []string{
+			"/tasks?date=", "/days/", "/journal/day?date=", "/journal/week?date=",
+			"/recurring/" + rec + "/entries?from=", "/recurring/" + rec + "/entries?to=", "/activities?from=", "/activities?to=",
+		} {
+			c.call(422, "GET", path+date, "")
+		}
+	}
+	c.call(200, "GET", "/journal/week?date=9998-12-31", "")
+	c.call(422, "POST", "/activities/"+act+"/segments", `{"started_at":"0000-01-01T00:00:00+03:00","ended_at":"2026-12-31T09:00:00Z"}`)
+	c.call(422, "GET", "/tags?q=%00", "")
+	c.call(200, "GET", "/tasks?tag=%FF", "")
+	c.call(422, "GET", "/tasks?cursor=99999999999999999999", "")
+	c.call(200, "GET", "/tasks?cursor=9223372036854775807", "")
+	c.call(422, "POST", "/tasks", `{"title":"а","duration_minutes":99999999999999999999}`)
+	c.call(201, "POST", "/tasks", `{"title":"а","duration_minutes":9223372036854775807}`)
+	c.call(422, "POST", "/recurring", `{"title":"а","weekdays":[9223372036854775807]}`)
+}
+
+func TestRepeatedUpdateIsSkipped(t *testing.T) {
+	s, _ := testkit.Service(t)
+	u := testkit.User(t, s, testkit.Alice)
+	tg := &testkit.Telegram{}
+	b := &bot.Bot{Service: s, Telegram: tg}
+	h := httpapi.New(httpapi.Options{Service: s, WebhookSecret: "hook-secret", OnUpdate: b.Handle})
+	send := func(updateID int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"update_id":%d,"message":{"message_id":1,"from":{"id":1001,"first_name":"Тест"},"chat":{"id":1001,"type":"private"},"text":"Дело"}}`, updateID)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/telegram/webhook/hook-secret", strings.NewReader(body)))
+		if w.Code != 200 {
+			t.Errorf("код %d", w.Code)
+		}
+	}
+	count := func() int {
+		t.Helper()
+		l, err := s.Tasks(context.Background(), u, app.TaskFilter{}, app.Page{Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(l.Items)
+	}
+	send(77)
+	send(77)
+	if count() != 1 || len(tg.Messages) != 1 {
+		t.Errorf("повтор обновления: дел %d, сообщений %d", count(), len(tg.Messages))
+	}
+	send(78)
+	if count() != 2 {
+		t.Errorf("новое обновление с тем же текстом — новое дело, дел %d", count())
 	}
 }

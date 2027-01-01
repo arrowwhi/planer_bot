@@ -148,10 +148,10 @@ var (
 // IsUUID проверяет формат идентификатора.
 func IsUUID(s string) bool { return reUUID.MatchString(s) }
 
-// ValidDate проверяет календарную дату YYYY-MM-DD.
+// ValidDate проверяет календарную дату YYYY-MM-DD и то, что год в допустимом диапазоне.
 func ValidDate(s string) bool {
-	_, err := time.Parse(quick.DateLayout, s)
-	return err == nil
+	d, err := time.Parse(quick.DateLayout, s)
+	return err == nil && quick.ValidYear(d.Year())
 }
 
 // AddDays сдвигает календарную дату.
