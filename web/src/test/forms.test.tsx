@@ -1,0 +1,156 @@
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { dateIn, timeIn } from '../lib/time'
+import { db } from '../mocks/db'
+import { button, openApp, region } from './app'
+import { sentTo } from './server'
+
+const TZ = 'Europe/Moscow'
+const task = (title: string) => db.tasks.find((t) => t.title === title)!
+const activity = (title: string) => db.activities.findLast((a) => a.title === title)!
+const segmentOf = (title: string) => db.segments.findLast((s) => s.activity_id === activity(title).id)!
+const openSegment = (title: string) => openApp(`/segment/${activity(title).id}/${segmentOf(title).id}`)
+
+describe('отрезок', () => {
+  it('при пересечении спрашивает и повторяет запрос с укорачиванием', async () => {
+    const user = openSegment('Дорога')
+    fireEvent.change(await screen.findByLabelText('Конец'), { target: { value: '2026-12-31T12:30' } })
+
+    const dialog = await screen.findByRole('dialog', { name: 'Отрезок пересекается с другими' })
+    expect(dialog).toHaveTextContent('«Обед» 12:20–12:49 будет укорочен')
+    expect(timeIn(segmentOf('Дорога').end!, TZ)).toBe('11:35')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Укоротить и сохранить' }))
+    expect(await screen.findByText('сегодня, 12:30')).toBeVisible()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(timeIn(segmentOf('Обед').start, TZ)).toBe('12:30')
+    expect(sentTo('PATCH', /^\/segments\//).map((r) => r.query)).toEqual(['?on_overlap=reject', '?on_overlap=trim'])
+  })
+
+  it('отказ в диалоге оставляет всё как было', async () => {
+    const user = openSegment('Дорога')
+    fireEvent.change(await screen.findByLabelText('Конец'), { target: { value: '2026-12-31T12:30' } })
+    await user.click(await button('Отмена'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(await screen.findByText('сегодня, 11:35')).toBeVisible()
+    expect(timeIn(segmentOf('Обед').start, TZ)).toBe('12:20')
+  })
+
+  it('«15 мин назад» останавливает идущий таймер', async () => {
+    const user = openSegment('Отчёт за квартал')
+    await user.click(await button('15 мин назад'))
+    await waitFor(() => expect(activity('Отчёт за квартал').state).toBe('paused'))
+    expect(timeIn(segmentOf('Отчёт за квартал').end!, TZ)).toBe('13:47')
+  })
+
+  it('удалённый отрезок можно вернуть', async () => {
+    const user = openSegment('Дорога')
+    const { id, start, end } = segmentOf('Дорога')
+    await user.click(await button('Удалить отрезок'))
+    await screen.findByText('Отрезок удалён')
+    expect(db.segments.some((s) => s.id === id)).toBe(false)
+    await user.click(await button('Отменить'))
+    await waitFor(() => expect(db.segments.some((s) => s.start === start && s.end === end)).toBe(true))
+  })
+
+  it('новый отрезок добавляется к прошлому занятию', async () => {
+    const user = openApp('/segment/new')
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Занятие' }), activity('Обед').id)
+    fireEvent.change(screen.getByLabelText('Начало'), { target: { value: '2026-12-31T12:50' } })
+    fireEvent.change(screen.getByLabelText('Конец'), { target: { value: '2026-12-31T13:10' } })
+    await screen.findByText('сегодня, 12:50')
+    await screen.findByText('сегодня, 13:10')
+    await user.type(screen.getByRole('textbox', { name: 'Комментарий' }), 'кофе')
+    await user.click(await button('Добавить'))
+    await waitFor(() => expect(segmentOf('Обед').comment).toBe('кофе'))
+    expect(timeIn(segmentOf('Обед').start, TZ)).toBe('12:50')
+  })
+})
+
+describe('карточка дела', () => {
+  it('без времени напоминание недоступно', async () => {
+    openApp(`/task/${task('Купить подарки').id}`)
+    const remind = await screen.findByRole('group', { name: 'Напомнить заранее' })
+    expect(remind).toHaveAttribute('aria-disabled', 'true')
+    within(remind).getAllByRole('button').forEach((b) => expect(b).toBeDisabled())
+    expect(screen.getByText(/Напоминать не от чего/)).toBeVisible()
+  })
+
+  it('после выбора времени напоминание включается', async () => {
+    const user = openApp(`/task/${task('Купить подарки').id}`)
+    fireEvent.change(await screen.findByLabelText('Время'), { target: { value: '18:00' } })
+    const choice = await button('30 мин')
+    await waitFor(() => expect(choice).toBeEnabled())
+    await user.click(choice)
+    await waitFor(() => expect(choice).toHaveAttribute('aria-pressed', 'true'))
+    expect(task('Купить подарки')).toMatchObject({ time: '18:00', remind_mode: 'custom', remind_minutes: 30 })
+  })
+
+  it('название и теги сохраняются сами', async () => {
+    const user = openApp(`/task/${task('Купить подарки').id}`)
+    const title = await screen.findByLabelText('Название')
+    await user.clear(title)
+    await user.type(title, 'Купить ёлку')
+    await user.type(screen.getByRole('textbox', { name: 'Теги' }), ' праздник')
+    await waitFor(() => expect(task('Купить ёлку')?.tags).toEqual(['дом', 'праздник']))
+  })
+
+  it('перенос на завтра убирает дело из сегодняшнего дня', async () => {
+    const user = openApp(`/task/${task('Купить подарки').id}`)
+    await user.click(await button('Завтра'))
+    expect(await screen.findByText('завтра, 1 января')).toBeVisible()
+    expect(task('Купить подарки').date).toBe('2027-01-01')
+  })
+
+  it('удалённое дело можно вернуть', async () => {
+    const user = openApp(`/task/${task('Купить подарки').id}`)
+    await user.click(await button('Удалить дело'))
+    await screen.findByText('Дело удалено')
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Купить подарки' })).not.toBeInTheDocument())
+    await user.click(await button('Отменить'))
+    expect(await screen.findByRole('link', { name: 'Купить подарки' })).toBeVisible()
+  })
+})
+
+describe('остальные экраны', () => {
+  it('регулярное дело создаётся вводом названия, поля появляются следом', async () => {
+    const user = openApp('/recurring/new')
+    const title = await screen.findByLabelText('Название')
+    await user.type(title, 'Растяжка')
+    await user.click(await button('пн'))
+    await waitFor(() => expect(db.recurring.filter((r) => r.title === 'Растяжка')).toMatchObject([{ weekdays: [1] }]))
+    expect(title).toBeInTheDocument()
+    expect(sentTo('POST', '/recurring')).toHaveLength(1)
+  })
+
+  it('дело из копилки переносится на сегодня и обратно', async () => {
+    const user = openApp('/backlog')
+    const row = (await screen.findByRole('link', { name: 'Починить велосипед' })).closest<HTMLElement>('.row')!
+    await user.click(within(row).getByRole('button', { name: 'Сегодня' }))
+    await waitFor(() => expect(task('Починить велосипед').date).toBe(dateIn(db.now(), TZ)))
+    await user.click(await button('Отменить'))
+    await waitFor(() => expect(task('Починить велосипед').date).toBeNull())
+  })
+
+  it('журнал фильтруется по тегу и переключается на неделю', async () => {
+    const user = openApp('/journal')
+    const list = within(await region('Занятия'))
+    expect(await list.findByText('Обед')).toBeVisible()
+    await user.click(within(await region('Время по тегам')).getByRole('button', { name: /#работа/ }))
+    await waitFor(() => expect(screen.queryByText('Обед')).not.toBeInTheDocument())
+    expect(screen.getByText('Отчёт за квартал')).toBeVisible()
+
+    await user.click(await button('Неделя'))
+    expect(await screen.findByText(/28 декабря – 3 января/)).toBeVisible()
+  })
+
+  it('настройки сохраняются сразу', async () => {
+    const user = openApp('/settings')
+    const evening = await screen.findByRole('switch', { name: 'Вечерний итог' })
+    await user.click(evening)
+    await waitFor(() => expect(evening).toHaveAttribute('aria-checked', 'false'))
+    await user.selectOptions(screen.getByLabelText('Забытый таймер'), '5')
+    await waitFor(() => expect(db.settings.timer_reminder_hours).toBe(5))
+    expect(db.settings.evening_summary).toEqual({ enabled: false, time: '21:30' })
+  })
+})
