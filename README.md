@@ -36,3 +36,9 @@ make image
 ```bash
 make help
 ```
+
+## CI и деплой
+
+GitHub Actions на каждый PR и на `master` запускает линтеры и тесты бэкенда и WebApp и собирает общий образ. После слияния в `master`, если проверки прошли, запускается деплой в Coolify.
+
+Для деплоя в настройках репозитория заданы переменные `COOLIFY_URL`, `COOLIFY_APP_UUID`, `PUBLIC_URL` и секрет `COOLIFY_TOKEN`. Без `COOLIFY_URL` шаг деплоя пропускается.
