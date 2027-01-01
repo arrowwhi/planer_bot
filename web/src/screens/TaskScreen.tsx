@@ -21,6 +21,7 @@ import { dayValue, minutesLabel } from '../lib/format'
 import { addDays } from '../lib/time'
 
 const DURATIONS = [15, 30, 45, 60, 90, 120, 180]
+const NO_DATE = 'сначала назначь день'
 
 export function TaskScreen() {
   const { id = '' } = useParams()
@@ -51,7 +52,7 @@ function TaskForm({ task }: { task: Task }) {
 
   return (
     <Screen
-      titleField={<TitleField initial={task.title} onSave={(title) => actions.saveTask(id, { title })} />}
+      titleField={<TitleField owner={`task:${id}`} initial={task.title} onSave={(title) => actions.saveTask(id, { title })} />}
       subtitle={date ? 'дело на день · название правится в поле' : 'дело без даты · название правится в поле'}
     >
       <Section title="Когда">
@@ -59,16 +60,24 @@ function TaskForm({ task }: { task: Task }) {
           <FieldRow title="День" value={date ? dayValue(date, today) : 'без даты'}>
             <Picker type="date" label="День" value={date ?? ''} onCommit={setDate} />
           </FieldRow>
-          <FieldRow
-            title="Время"
-            note={time ? 'крестик убирает время — дело станет на весь день' : 'не задано — дело на весь день'}
-            value={time ?? 'задать'}
-            clearLabel="Убрать время"
-            onClear={time ? () => void patch({ time: null }) : undefined}
-          >
-            <Picker type="time" label="Время" value={time ?? ''} onCommit={(next) => patch({ time: next })} />
-          </FieldRow>
-          {time && (
+          {!date && (
+            <>
+              <FieldRow title="Время" note={NO_DATE} value="нет" disabled />
+              <FieldRow title="Длительность" note={NO_DATE} value="нет" disabled />
+            </>
+          )}
+          {date && (
+            <FieldRow
+              title="Время"
+              note={time ? 'крестик убирает время — дело станет на весь день' : 'не задано — дело на весь день'}
+              value={time ?? 'задать'}
+              clearLabel="Убрать время"
+              onClear={time ? () => void patch({ time: null }) : undefined}
+            >
+              <Picker type="time" label="Время" value={time ?? ''} onCommit={(next) => patch({ time: next })} />
+            </FieldRow>
+          )}
+          {date && time && (
             <FieldRow
               title="Длительность"
               value={minutes ? minutesLabel(minutes) : 'задать'}
@@ -112,10 +121,11 @@ function TaskForm({ task }: { task: Task }) {
       <RemindSection
         time={time}
         effective={task.effective_remind_minutes}
+        disabledHint={date ? undefined : 'Напоминать не от чего: сначала назначь день и время'}
         hint="Придёт сообщением в Telegram. Только для этого дела, по умолчанию — из настроек"
         onChange={(body) => void patch(body)}
       />
-      <TagsSection tags={task.tags} onSave={(tags) => actions.saveTask(id, { tags })} />
+      <TagsSection owner={`task:${id}`} tags={task.tags} onSave={(tags) => actions.saveTask(id, { tags })} />
       <DeleteBlock
         text="Удалить дело"
         hint="Изменения сохраняются сами. Удаление можно отменить"

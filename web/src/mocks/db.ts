@@ -94,6 +94,11 @@ const notFound = () => new MockError(404, 'not_found', 'Не найдено')
 const invalid = (message: string) => new MockError(422, 'validation', message)
 const conflict = (message: string) => new MockError(409, 'conflict', message)
 
+/** У дела из копилки нет ни времени, ни длительности. */
+function checkBacklog({ date, time, duration_minutes }: TaskPatch): void {
+  if (!date && (time || duration_minutes)) throw invalid('Сначала назначь делу день')
+}
+
 const iso = (ms: number) => new Date(ms).toISOString()
 const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms))
 const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0)
@@ -193,6 +198,7 @@ export class Db {
   }
 
   createTask(fields: { title: string; date: string | null } & TaskPatch): TaskRow {
+    checkBacklog(fields)
     const row: TaskRow = {
       id: this.id(),
       title: fields.title,
@@ -214,6 +220,7 @@ export class Db {
   patchTask(id: string, patch: TaskPatch): TaskRow {
     const row = this.liveTask(id)
     if (patch.title !== undefined && !patch.title.trim()) throw invalid('Название не может быть пустым')
+    checkBacklog({ ...row, ...patch })
     Object.assign(row, patch)
     if (patch.date !== undefined) row.origin_date = patch.date
     if (patch.remind_mode && patch.remind_mode !== 'custom') row.remind_minutes = null
@@ -222,8 +229,7 @@ export class Db {
 
   completeTask(id: string): TaskRow {
     const row = this.liveTask(id)
-    row.date = this.shownDate(row) ?? this.today()
-    row.origin_date ??= row.date
+    row.date = this.shownDate(row)
     row.completed_at ??= this.now()
     return row
   }

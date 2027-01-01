@@ -1,9 +1,10 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { http } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { dateIn, timeIn } from '../lib/time'
 import { db } from '../mocks/db'
 import { button, openApp, region } from './app'
-import { sentTo } from './server'
+import { sentTo, server } from './server'
 
 const TZ = 'Europe/Moscow'
 const task = (title: string) => db.tasks.find((t) => t.title === title)!
@@ -48,6 +49,7 @@ describe('отрезок', () => {
     const { id, start, end } = segmentOf('Дорога')
     await user.click(await button('Удалить отрезок'))
     await screen.findByText('Отрезок удалён')
+    await screen.findByRole('heading', { name: 'Сегодня' })
     expect(db.segments.some((s) => s.id === id)).toBe(false)
     await user.click(await button('Отменить'))
     await waitFor(() => expect(db.segments.some((s) => s.start === start && s.end === end)).toBe(true))
@@ -102,10 +104,47 @@ describe('карточка дела', () => {
     expect(task('Купить подарки').date).toBe('2027-01-01')
   })
 
+  it('без даты время и длительность недоступны', async () => {
+    openApp(`/task/${task('Починить велосипед').id}`)
+    for (const name of ['Время', 'Длительность']) {
+      const row = await screen.findByRole('group', { name })
+      expect(row).toHaveAttribute('aria-disabled', 'true')
+      expect(row).toHaveTextContent('сначала назначь день')
+      expect(row.querySelector('input, select, button')).toBeNull()
+    }
+  })
+
+  it('перенос в копилку сбрасывает время одним запросом, «Отменить» возвращает всё', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.patch('*/api/v1/tasks/:id', async ({ request }) => {
+        bodies.push(await request.clone().json())
+      }),
+    )
+    const user = openApp(`/task/${task('Стоматолог').id}`)
+    await user.click(await button('В копилку'))
+    await screen.findByText('Перенесено в копилку')
+    expect(bodies).toEqual([{ date: null, time: null, duration_minutes: null }])
+    expect(task('Стоматолог')).toMatchObject({ date: null, time: null, duration_minutes: null })
+
+    await user.click(await button('Отменить'))
+    await waitFor(() =>
+      expect(task('Стоматолог')).toMatchObject({ date: '2026-12-31', time: '15:00', duration_minutes: 60 }),
+    )
+  })
+
+  it('мок не принимает время и длительность без даты', () => {
+    const { id } = task('Починить велосипед')
+    expect(() => db.patchTask(id, { time: '10:00' })).toThrow('Сначала назначь делу день')
+    expect(() => db.patchTask(id, { duration_minutes: 30 })).toThrow('Сначала назначь делу день')
+    expect(() => db.patchTask(task('Стоматолог').id, { date: null })).toThrow('Сначала назначь делу день')
+  })
+
   it('удалённое дело можно вернуть', async () => {
     const user = openApp(`/task/${task('Купить подарки').id}`)
     await user.click(await button('Удалить дело'))
     await screen.findByText('Дело удалено')
+    await screen.findByRole('heading', { name: 'Сегодня' })
     await waitFor(() => expect(screen.queryByRole('link', { name: 'Купить подарки' })).not.toBeInTheDocument())
     await user.click(await button('Отменить'))
     expect(await screen.findByRole('link', { name: 'Купить подарки' })).toBeVisible()
@@ -130,6 +169,15 @@ describe('остальные экраны', () => {
     await waitFor(() => expect(task('Починить велосипед').date).toBe(dateIn(db.now(), TZ)))
     await user.click(await button('Отменить'))
     await waitFor(() => expect(task('Починить велосипед').date).toBeNull())
+  })
+
+  it('отмена галочки возвращает дело в копилку', async () => {
+    const user = openApp('/backlog')
+    await user.click(await button('Выполнено: Починить велосипед'))
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Починить велосипед' })).not.toBeInTheDocument())
+    await user.click(await button('Отменить'))
+    expect(await screen.findByRole('link', { name: 'Починить велосипед' })).toBeVisible()
+    expect(task('Починить велосипед').date).toBeNull()
   })
 
   it('журнал фильтруется по тегу и переключается на неделю', async () => {
