@@ -8,7 +8,10 @@
     />
     <meta name="color-scheme" content="light dark" />
     <title>Планировщик</title>
-    <!-- async: если telegram.org недоступен, приложение всё равно открывается (см. waitForTelegram) -->
+    <!--
+      async: telegram.org бывает медленным или недоступным. Скрипт ждём недолго, а initData берём и из адреса,
+      поэтому приложение работает и без него, но с собственной ссылкой «Назад» (см. src/lib/telegram.ts).
+    -->
     <script
       id="telegram-sdk"
       async

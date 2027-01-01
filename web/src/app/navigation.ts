@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { showBackButton } from '../lib/telegram'
+import { showBackButton, useHasBackButton } from '../lib/telegram'
 
 export const isNested = (path: string) => /^\/(start|segment|recurring|task)(\/|$)/.test(path)
 
@@ -18,7 +18,8 @@ export function useGoBack(): () => void {
 export function useTelegramBack(): void {
   const nested = isNested(useLocation().pathname)
   const goBack = useGoBack()
-  useEffect(() => (nested ? showBackButton(goBack) : undefined), [nested, goBack])
+  const available = useHasBackButton()
+  useEffect(() => (nested && available ? showBackButton(goBack) : undefined), [nested, available, goBack])
 }
 
 /** Меняет параметры адреса без новой записи в истории. undefined убирает параметр. */

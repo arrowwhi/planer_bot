@@ -1,9 +1,10 @@
-import { useQuery } from '@tanstack/react-query'
-import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react'
 import { ApiError } from '../api/client'
 import { dayQuery, meQuery } from '../api/queries'
 import type { Activity, DayView, Settings } from '../api/types'
 import { useNow } from '../lib/clock'
+import { useInitData } from '../lib/telegram'
 import { dateIn } from '../lib/time'
 
 interface Session {
@@ -40,6 +41,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const settings = me.data?.settings
   const date = settings && dateIn(now, settings.timezone)
 
+  const client = useQueryClient()
+  const initData = useInitData()
+  // Данные для входа могли появиться позже первого запроса.
+  useEffect(() => {
+    if (initData) void client.refetchQueries({ predicate: (q) => q.state.status === 'error' })
+  }, [client, initData])
+
   const session = useMemo(
     () =>
       settings && date
@@ -49,7 +57,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   )
 
   if (me.error instanceof ApiError && (me.error.status === 401 || me.error.status === 403)) {
-    return <FullScreenNote title="Нет доступа" text="Открой приложение из Telegram" />
+    return (
+      <FullScreenNote
+        title="Нет доступа"
+        text="Открой приложение из Telegram"
+        onRetry={() => void client.refetchQueries({ type: 'active' })}
+      />
+    )
   }
   if (me.isError && !session) {
     return (

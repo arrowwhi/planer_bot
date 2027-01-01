@@ -3,7 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom'
 import { isNested, useGoBack, useScrollMemory } from '../app/navigation'
 import { useUi } from '../app/ui'
 import { errorText } from '../api/client'
-import { inTelegram } from '../lib/telegram'
+import { useHasBackButton } from '../lib/telegram'
 
 const TABS = [
   ['/', 'Сегодня'],
@@ -69,10 +69,11 @@ export function Screen({ title, subtitle, titleField, aside, dock, children }: S
   const scroll = useScrollMemory()
   const nested = isNested(useLocation().pathname)
   const goBack = useGoBack()
+  const systemBack = useHasBackButton()
   return (
     <div className="app">
       <main className="scroll" ref={scroll}>
-        {nested && !inTelegram() && (
+        {nested && !systemBack && (
           <button type="button" className="back-link" onClick={goBack}>
             ‹ Назад
           </button>

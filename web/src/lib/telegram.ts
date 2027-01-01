@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react'
+
 // Минимальные типы используемой части Telegram.WebApp. Поля необязательны: версии клиентов бывают старые.
 interface WebApp {
   initData?: string
@@ -35,19 +37,45 @@ function attempt(fn: () => void): void {
   }
 }
 
-export const getInitData = () => webApp()?.initData ?? ''
+/** Telegram передаёт данные запуска в хэше адреса — их видно и без скрипта с telegram.org. */
+const launchData = (hash: string) => new URLSearchParams(hash.replace(/^#/, '')).get('tgWebAppData') ?? ''
+
+// Читается при загрузке модуля: дальше роутер меняет адрес, и хэш пропадает.
+const initDataFromHash = launchData(location.hash)
+
+export const getInitData = () => webApp()?.initData || initDataFromHash
 export const inTelegram = () => getInitData() !== ''
 
 /** Ждёт загрузки скрипта Telegram, но не дольше `timeout`: без него приложение тоже открывается. */
 export function waitForTelegram(timeout: number): Promise<void> {
   const script = document.querySelector<HTMLScriptElement>('#telegram-sdk')
   if (!script || window.Telegram || script.dataset.failed) return Promise.resolve()
+  script.addEventListener('load', onLateScript)
   return new Promise((resolve) => {
     script.addEventListener('load', () => resolve())
     script.addEventListener('error', () => resolve())
     setTimeout(resolve, timeout)
   })
 }
+
+let started = false
+const listeners = new Set<() => void>()
+
+/** Скрипт загрузился, когда приложение уже показано: подключаем то, что пропустили. */
+function onLateScript(): void {
+  if (!started) return
+  initTelegram()
+  listeners.forEach((l) => l())
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener)
+  return () => void listeners.delete(listener)
+}
+
+/** Есть ли системная кнопка «Назад». Без скрипта Telegram её нет, и приложение рисует свою ссылку. */
+export const useHasBackButton = () => useSyncExternalStore(subscribe, () => inTelegram() && !!webApp()?.BackButton)
+export const useInitData = () => useSyncExternalStore(subscribe, getInitData)
 
 type Theme = 'light' | 'dark'
 
@@ -70,6 +98,7 @@ function themeOverride(): Theme | null {
 }
 
 export function initTelegram(): void {
+  started = true
   const app = webApp()
   if (app && inTelegram()) {
     attempt(() => app.ready?.())
@@ -82,7 +111,11 @@ export function initTelegram(): void {
   const override = themeOverride()
   const dark = window.matchMedia?.('(prefers-color-scheme: dark)')
   applyTheme(override ?? (dark?.matches ? 'dark' : 'light'))
-  if (!override) dark?.addEventListener('change', (e) => applyTheme(e.matches ? 'dark' : 'light'))
+  if (override) return
+  dark?.addEventListener('change', (e) => {
+    // Скрипт Telegram мог загрузиться позже: тогда тему задаёт он.
+    if (!webApp() || !inTelegram()) applyTheme(e.matches ? 'dark' : 'light')
+  })
 }
 
 /** Показывает системную кнопку «Назад»; возвращает функцию, которая её убирает. */
