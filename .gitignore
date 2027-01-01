@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/
+.claude/
+node_modules/
+dist/
+bin/
+*.log

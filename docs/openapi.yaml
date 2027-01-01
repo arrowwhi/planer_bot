@@ -1,0 +1,1360 @@
+openapi: 3.0.3
+info:
+  title: Planner API
+  version: 0.1.0
+  description: |
+    HTTP API планировщика. Один и тот же API обслуживает Telegram WebApp и внешних клиентов
+    (скрипты, ИИ-агент).
+
+    Общие правила:
+    - Базовый путь: `/api/v1`.
+    - Моменты времени: RFC 3339 в UTC (`2026-12-31T10:20:00Z`).
+    - Календарные даты (`date`) и время суток (`time`, `HH:MM`) — в часовом поясе пользователя.
+    - Длительности в ответах — в секундах (`*_seconds`), в полях дела — в минутах (`duration_minutes`).
+    - Теги — строки без `#`, в нижнем регистре, без пробелов.
+    - Удаление дел и регулярных дел мягкое: запись можно вернуть через `/restore`.
+    - Все данные изолированы по пользователю; чужой идентификатор даёт `404`.
+    - Токены API выдаются и отзываются только командой `/tokens` в чате бота, ручек для них нет.
+servers:
+  - url: /api/v1
+security:
+  - telegramInitData: []
+  - bearerToken: []
+tags:
+  - name: me
+  - name: days
+  - name: tasks
+  - name: recurring
+  - name: activities
+  - name: journal
+  - name: tags
+  - name: system
+
+paths:
+  /healthz:
+    get:
+      tags: [system]
+      summary: Проверка живости
+      security: []
+      responses:
+        "200":
+          description: Сервис работает
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ok] }
+
+  /me:
+    get:
+      tags: [me]
+      summary: Текущий пользователь и его настройки
+      responses:
+        "200":
+          description: Пользователь
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /me/settings:
+    patch:
+      tags: [me]
+      summary: Изменить настройки
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SettingsPatch" }
+      responses:
+        "200":
+          description: Обновлённый пользователь
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /days/{date}:
+    get:
+      tags: [days]
+      summary: Сводный вид дня для экрана «Сегодня»
+      description: |
+        Возвращает всё, что нужно главному экрану, одним запросом. Для прошедших дней
+        `tasks` содержит дела, которые были назначены на этот день и закрыты в него;
+        перенесённые дела показываются только в текущем дне.
+      parameters:
+        - $ref: "#/components/parameters/DatePath"
+        - name: tag
+          in: query
+          description: Фильтр по тегу
+          schema: { type: string }
+      responses:
+        "200":
+          description: День
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DayView" }
+
+  /tasks:
+    get:
+      tags: [tasks]
+      summary: Список дел
+      parameters:
+        - name: date
+          in: query
+          description: Дела на день. Несовместим с `backlog=true`.
+          schema: { type: string, format: date }
+        - name: backlog
+          in: query
+          description: Только копилка (дела без даты)
+          schema: { type: boolean }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/TaskStatus" }
+        - name: tag
+          in: query
+          schema: { type: string }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Дела
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Task" }
+                  next_cursor: { type: string, nullable: true }
+    post:
+      tags: [tasks]
+      summary: Создать дело из полей
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TaskCreate" }
+      responses:
+        "201":
+          description: Создано
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /tasks/parse:
+    post:
+      tags: [tasks]
+      summary: Разобрать быструю строку без сохранения
+      description: |
+        Формат строки: `Название; дата и время; теги`. Разделитель — `;`.
+        - Вторая часть: `сегодня`, `завтра`, `послезавтра`, день недели (`пн`…`вс`), `ДД.ММ`,
+          затем необязательное время `ЧЧ:ММ` и длительность (`30м`, `1ч`, `1ч30м`). Слово `потом` кладёт дело в копилку.
+        - Третья часть: теги через пробел, без `#`.
+        - Если частей две и вторая не разбирается как дата, она считается тегами.
+        - Без даты дело идёт на сегодня; при `context=backlog` — в копилку.
+        Ошибка разбора возвращается в теле с `ok=false`, а не кодом ответа.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QuickInput" }
+      responses:
+        "200":
+          description: Результат разбора
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ParseResult" }
+  /tasks/quick:
+    post:
+      tags: [tasks]
+      summary: Создать дело из быстрой строки
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QuickInput" }
+      responses:
+        "201":
+          description: Создано
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "422":
+          description: Строку не удалось разобрать, дело не сохранено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ParseResult" }
+  /tasks/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [tasks]
+      summary: Дело
+      responses:
+        "200":
+          description: Дело
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [tasks]
+      summary: Изменить дело
+      description: "Чтобы убрать дело в копилку, передай `date: null`. Чтобы сделать его делом на весь день — `time: null`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TaskPatch" }
+      responses:
+        "200":
+          description: Обновлено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [tasks]
+      summary: Удалить дело (мягко)
+      description: Занятия, привязанные к делу, остаются в журнале без ссылки на него.
+      responses:
+        "204": { description: Удалено }
+  /tasks/{id}/restore:
+    post:
+      tags: [tasks]
+      summary: Вернуть удалённое дело
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Восстановлено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+  /tasks/{id}/complete:
+    post:
+      tags: [tasks]
+      summary: Отметить дело выполненным
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Выполнено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+  /tasks/{id}/reopen:
+    post:
+      tags: [tasks]
+      summary: Снять отметку выполнения
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Открыто снова
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+
+  /recurring:
+    get:
+      tags: [recurring]
+      summary: Регулярные дела
+      parameters:
+        - name: include_archived
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Регулярные дела
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Recurring" }
+    post:
+      tags: [recurring]
+      summary: Создать регулярное дело
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RecurringCreate" }
+      responses:
+        "201":
+          description: Создано
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recurring" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /recurring/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [recurring]
+      summary: Регулярное дело
+      responses:
+        "200":
+          description: Регулярное дело
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recurring" }
+    patch:
+      tags: [recurring]
+      summary: Изменить регулярное дело
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RecurringPatch" }
+      responses:
+        "200":
+          description: Обновлено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recurring" }
+    delete:
+      tags: [recurring]
+      summary: Удалить регулярное дело (мягко)
+      description: Подходы и занятия остаются в журнале.
+      responses:
+        "204": { description: Удалено }
+  /recurring/{id}/restore:
+    post:
+      tags: [recurring]
+      summary: Вернуть удалённое регулярное дело
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Восстановлено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recurring" }
+  /recurring/{id}/entries:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [recurring]
+      summary: Подходы регулярного дела
+      description: Объединяет отметки галочкой и завершённые занятия, новые сверху.
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Подходы
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/RecurringEntry" }
+                  next_cursor: { type: string, nullable: true }
+    post:
+      tags: [recurring]
+      summary: Отметить подход галочкой, без таймера
+      description: Каждый вызов добавляет новый подход, в том числе повторный за тот же день.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                date:
+                  type: string
+                  format: date
+                  description: По умолчанию сегодня
+                comment: { type: string, nullable: true }
+      responses:
+        "201":
+          description: Подход добавлен
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RecurringEntry" }
+  /recurring/{id}/entries/{entryId}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+      - name: entryId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [recurring]
+      summary: Изменить комментарий подхода
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [comment]
+              properties:
+                comment: { type: string, nullable: true }
+      responses:
+        "200":
+          description: Обновлено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RecurringEntry" }
+    delete:
+      tags: [recurring]
+      summary: Удалить подход-галочку (отмена отметки)
+      description: Подход, созданный занятием, удаляется через удаление или возврат занятия.
+      responses:
+        "204": { description: Удалено }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /activities:
+    get:
+      tags: [activities]
+      summary: Занятия
+      parameters:
+        - name: state
+          in: query
+          schema: { $ref: "#/components/schemas/ActivityState" }
+        - name: from
+          in: query
+          description: Занятия, у которых есть отрезки начиная с этой даты
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+        - name: tag
+          in: query
+          schema: { type: string }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Занятия
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Activity" }
+                  next_cursor: { type: string, nullable: true }
+  /activities/current:
+    get:
+      tags: [activities]
+      summary: Занятие, которое идёт сейчас
+      responses:
+        "200":
+          description: Текущее занятие или `null`
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [activity]
+                properties:
+                  activity:
+                    type: object
+                    allOf: [{ $ref: "#/components/schemas/Activity" }]
+                    nullable: true
+  /activities/suggest:
+    get:
+      tags: [activities]
+      summary: Варианты для экрана «Начать занятие»
+      description: |
+        Без `q`: занятия на паузе (за любые дни), сегодняшние дела и регулярные дела, копилка.
+        С `q`: поиск по названиям прошлых занятий (по одному варианту на название), а также
+        по делам на паузе, сегодняшним и из копилки.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Варианты
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ActivitySuggestions" }
+  /activities/start:
+    post:
+      tags: [activities]
+      summary: Начать или продолжить занятие
+      description: |
+        Одновременно идёт строго одно занятие: текущее автоматически ставится на паузу
+        (для занятия по регулярному делу — завершается) и возвращается в `paused`.
+        Ровно одно из `activity_id`, `task_id`, `recurring_id`, `title` обязательно.
+        - `activity_id` — продолжить занятие на паузе.
+        - `task_id` — продолжить незавершённое занятие по делу или создать новое.
+        - `recurring_id` — новый подход регулярного дела.
+        - `title` — новое занятие без дела; если сегодня уже есть незавершённое занятие
+          с таким названием, продолжается оно.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ActivityStart" }
+      responses:
+        "200":
+          description: Занятие запущено
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [activity]
+                properties:
+                  activity: { $ref: "#/components/schemas/Activity" }
+                  paused:
+                    type: object
+                    allOf: [{ $ref: "#/components/schemas/Activity" }]
+                    nullable: true
+        "422": { $ref: "#/components/responses/Validation" }
+  /activities/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [activities]
+      summary: Занятие с отрезками
+      responses:
+        "200":
+          description: Занятие
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Activity" }
+    patch:
+      tags: [activities]
+      summary: Изменить название или теги занятия
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, minLength: 1, maxLength: 200 }
+                tags:
+                  type: array
+                  items: { type: string }
+      responses:
+        "200":
+          description: Обновлено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Activity" }
+    delete:
+      tags: [activities]
+      summary: Удалить занятие со всеми отрезками
+      responses:
+        "204": { description: Удалено }
+  /activities/{id}/pause:
+    post:
+      tags: [activities]
+      summary: Поставить на паузу
+      description: Для занятия по регулярному делу пауза равна завершению подхода.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StopInput" }
+      responses:
+        "200":
+          description: На паузе
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Activity" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /activities/{id}/finish:
+    post:
+      tags: [activities]
+      summary: Завершить занятие
+      description: Работает и для идущего занятия, и для занятия на паузе. Дело при этом не закрывается, если не передан `complete_task`.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/StopInput"
+                - type: object
+                  properties:
+                    complete_task:
+                      type: boolean
+                      default: false
+                      description: Заодно отметить связанное дело выполненным
+      responses:
+        "200":
+          description: Завершено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Activity" }
+  /activities/{id}/reopen:
+    post:
+      tags: [activities]
+      summary: Отменить завершение
+      description: Возвращает занятие в состояние «на паузе». Для занятия по регулярному делу убирает подход.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Снова на паузе
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Activity" }
+  /activities/{id}/segments:
+    post:
+      tags: [activities]
+      summary: Добавить отрезок задним числом
+      parameters:
+        - $ref: "#/components/parameters/Id"
+        - $ref: "#/components/parameters/OnOverlap"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SegmentCreate" }
+      responses:
+        "201":
+          description: Отрезок добавлен
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SegmentChange" }
+        "409": { $ref: "#/components/responses/Overlap" }
+        "422": { $ref: "#/components/responses/Validation" }
+  /segments/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [activities]
+      summary: Изменить границы или комментарий отрезка
+      description: |
+        `ended_at` у идущего отрезка останавливает таймер: занятие переходит на паузу
+        (по регулярному делу — завершается). Отрезки одного пользователя не пересекаются:
+        при пересечении возвращается `409` со списком задетых отрезков; повтор запроса
+        с `on_overlap=trim` укорачивает их.
+      parameters:
+        - $ref: "#/components/parameters/OnOverlap"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SegmentPatch" }
+      responses:
+        "200":
+          description: Обновлено
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SegmentChange" }
+        "409": { $ref: "#/components/responses/Overlap" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [activities]
+      summary: Удалить отрезок
+      description: Идущий отрезок удалить нельзя — сначала останови таймер. Занятие без отрезков остаётся.
+      responses:
+        "204": { description: Удалено }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /journal/day:
+    get:
+      tags: [journal]
+      summary: Журнал за день
+      parameters:
+        - name: date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: tag
+          in: query
+          description: Имя тега; пустая строка — занятия без тегов
+          schema: { type: string }
+      responses:
+        "200":
+          description: Журнал дня
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JournalDay" }
+  /journal/week:
+    get:
+      tags: [journal]
+      summary: Журнал за неделю (пн–вс), в которую попадает дата
+      parameters:
+        - name: date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: Журнал недели
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JournalWeek" }
+
+  /tags:
+    get:
+      tags: [tags]
+      summary: Теги пользователя для подсказок и фильтра
+      parameters:
+        - name: q
+          in: query
+          description: Начало имени
+          schema: { type: string }
+      responses:
+        "200":
+          description: Теги по убыванию частоты
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/TagStat" }
+
+components:
+  securitySchemes:
+    telegramInitData:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: |
+        Для WebApp: `Authorization: tma <initData>`, где `initData` — строка
+        `Telegram.WebApp.initData`. Сервер проверяет подпись токеном бота, срок (24 часа)
+        и наличие пользователя в белом списке.
+    bearerToken:
+      type: http
+      scheme: bearer
+      description: Персональный токен, выданный командой `/tokens` в чате бота.
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DatePath:
+      name: date
+      in: path
+      required: true
+      description: Дата `YYYY-MM-DD` или слово `today`
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+    OnOverlap:
+      name: on_overlap
+      in: query
+      description: "`reject` — вернуть 409 при пересечении; `trim` — укоротить задетые отрезки"
+      schema: { type: string, enum: [reject, trim], default: reject }
+
+  responses:
+    Unauthorized:
+      description: Нет или неверная авторизация
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Пользователь не в белом списке
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Не найдено
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Validation:
+      description: Ошибка в данных запроса
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: Действие невозможно в текущем состоянии
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Overlap:
+      description: Отрезок пересекается с другими
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, conflicts]
+            properties:
+              error: { $ref: "#/components/schemas/ErrorBody" }
+              conflicts:
+                type: array
+                items: { $ref: "#/components/schemas/SegmentConflict" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: "#/components/schemas/ErrorBody" }
+    ErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Машинный код, например `validation`, `not_found`, `conflict`, `segment_overlap`, `unauthorized`, `forbidden`
+        message:
+          type: string
+          description: Текст для человека на русском
+        fields:
+          type: object
+          additionalProperties: { type: string }
+          description: Ошибки по полям
+
+    RemindMode:
+      type: string
+      enum: [default, "off", custom]
+      description: "`default` — взять из настроек пользователя; `off` — не напоминать; `custom` — значение из `remind_minutes`"
+    RemindMinutes:
+      type: integer
+      enum: [5, 10, 30, 60, 120, 180]
+    TaskStatus:
+      type: string
+      enum: [open, done]
+    ActivityState:
+      type: string
+      enum: [running, paused, finished]
+    TimeOfDay:
+      type: string
+      pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+      example: "15:00"
+
+    User:
+      type: object
+      required: [id, telegram_id, settings]
+      properties:
+        id: { type: string, format: uuid }
+        telegram_id: { type: integer, format: int64 }
+        first_name: { type: string }
+        username: { type: string, nullable: true }
+        settings: { $ref: "#/components/schemas/Settings" }
+    Settings:
+      type: object
+      required: [timezone, default_remind_minutes, timer_reminder_hours, morning_summary, evening_summary]
+      properties:
+        timezone:
+          type: string
+          description: Имя зоны IANA
+          example: Europe/Moscow
+        default_remind_minutes:
+          type: integer
+          allOf: [{ $ref: "#/components/schemas/RemindMinutes" }]
+          nullable: true
+          description: За сколько минут напоминать о делах по умолчанию; `null` — не напоминать
+        timer_reminder_hours:
+          type: integer
+          minimum: 1
+          maximum: 12
+          nullable: true
+          description: Через сколько часов непрерывного занятия напомнить о таймере; `null` — выключено
+        morning_summary: { $ref: "#/components/schemas/SummarySetting" }
+        evening_summary: { $ref: "#/components/schemas/SummarySetting" }
+    SummarySetting:
+      type: object
+      required: [enabled, time]
+      properties:
+        enabled: { type: boolean }
+        time: { $ref: "#/components/schemas/TimeOfDay" }
+    SettingsPatch:
+      type: object
+      description: Передаются только изменяемые поля
+      properties:
+        timezone: { type: string }
+        default_remind_minutes:
+          type: integer
+          allOf: [{ $ref: "#/components/schemas/RemindMinutes" }]
+          nullable: true
+        timer_reminder_hours: { type: integer, minimum: 1, maximum: 12, nullable: true }
+        morning_summary: { $ref: "#/components/schemas/SummarySetting" }
+        evening_summary: { $ref: "#/components/schemas/SummarySetting" }
+
+    Task:
+      type: object
+      required: [id, title, date, time, duration_minutes, remind_mode, remind_minutes, effective_remind_minutes, tags, status, carried_days, tracked_seconds, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        date:
+          type: string
+          format: date
+          nullable: true
+          description: "`null` — дело в копилке. У перенесённого дела это текущий день."
+        origin_date:
+          type: string
+          format: date
+          nullable: true
+          description: День, на который дело было назначено изначально
+        carried_days:
+          type: integer
+          description: Сколько дней дело переносится; 0 — не переносилось. «3-й день» соответствует 2.
+        time:
+          type: string
+          allOf: [{ $ref: "#/components/schemas/TimeOfDay" }]
+          nullable: true
+          description: "`null` — дело на весь день"
+        duration_minutes: { type: integer, minimum: 1, nullable: true }
+        remind_mode: { $ref: "#/components/schemas/RemindMode" }
+        remind_minutes:
+          type: integer
+          allOf: [{ $ref: "#/components/schemas/RemindMinutes" }]
+          nullable: true
+          description: Заполнено при `remind_mode=custom`
+        effective_remind_minutes:
+          type: integer
+          nullable: true
+          description: Итоговое значение с учётом настроек; `null` — напоминания не будет (в том числе если нет времени)
+        tags:
+          type: array
+          items: { type: string }
+        status: { $ref: "#/components/schemas/TaskStatus" }
+        completed_at: { type: string, format: date-time, nullable: true }
+        tracked_seconds:
+          type: integer
+          description: Сколько времени ушло на дело по всем занятиям
+        activity_state:
+          type: string
+          allOf: [{ $ref: "#/components/schemas/ActivityState" }]
+          nullable: true
+          description: Состояние незавершённого занятия по делу, если оно есть
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    TaskCreate:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        date:
+          type: string
+          format: date
+          nullable: true
+          description: Не передано — сегодня; `null` — в копилку
+        time:
+          type: string
+          allOf: [{ $ref: "#/components/schemas/TimeOfDay" }]
+          nullable: true
+        duration_minutes: { type: integer, minimum: 1, nullable: true }
+        remind_mode:
+          allOf: [{ $ref: "#/components/schemas/RemindMode" }]
+          default: default
+        remind_minutes:
+          type: integer
+          allOf: [{ $ref: "#/components/schemas/RemindMinutes" }]
+          nullable: true
+        tags:
+          type: array
+          items: { type: string }
+    TaskPatch:
+      type: object
+      description: Передаются только изменяемые поля
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        date: { type: string, format: date, nullable: true }
+        time:
+          type: string
+          allOf: [{ $ref: "#/components/schemas/TimeOfDay" }]
+          nullable: true
+        duration_minutes: { type: integer, minimum: 1, nullable: true }
+        remind_mode: { $ref: "#/components/schemas/RemindMode" }
+        remind_minutes:
+          type: integer
+          allOf: [{ $ref: "#/components/schemas/RemindMinutes" }]
+          nullable: true
+        tags:
+          type: array
+          items: { type: string }
+    QuickInput:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          example: "Созвон с Олей; завтра 15:00 1ч; работа"
+        context:
+          type: string
+          enum: [today, backlog]
+          default: today
+          description: Куда класть дело без даты
+    ParseResult:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+        title: { type: string }
+        date: { type: string, format: date, nullable: true }
+        time:
+          type: string
+          allOf: [{ $ref: "#/components/schemas/TimeOfDay" }]
+          nullable: true
+        duration_minutes: { type: integer, nullable: true }
+        tags:
+          type: array
+          items: { type: string }
+        backlog: { type: boolean }
+        summary:
+          type: string
+          description: Готовая строка для показа пользователю
+          example: "завтра, пт 1 января · 15:00–16:00 · #работа"
+        error:
+          type: object
+          nullable: true
+          required: [code, message]
+          properties:
+            code: { type: string, enum: [empty_title, bad_date, bad_time, bad_duration, too_many_parts] }
+            message: { type: string, example: "Не понял дату «завтра в три»" }
+            fragment:
+              type: string
+              description: Часть строки, которую не удалось разобрать
+
+    Recurring:
+      type: object
+      required: [id, title, weekdays, time, remind_mode, remind_minutes, tags, note, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        weekdays:
+          type: array
+          description: Дни недели, 1 — понедельник, 7 — воскресенье. Пустой массив — каждый день.
+          items: { type: integer, minimum: 1, maximum: 7 }
+        time:
+          type: string
+          allOf: [{ $ref: "#/components/schemas/TimeOfDay" }]
+          nullable: true
+          description: Нужно только для напоминания
+        remind_mode: { $ref: "#/components/schemas/RemindMode" }
+        remind_minutes:
+          type: integer
+          allOf: [{ $ref: "#/components/schemas/RemindMinutes" }]
+          nullable: true
+        effective_remind_minutes: { type: integer, nullable: true }
+        tags:
+          type: array
+          items: { type: string }
+        note:
+          type: string
+          description: Общая заметка к делу
+        deleted_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    RecurringCreate:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        weekdays:
+          type: array
+          items: { type: integer, minimum: 1, maximum: 7 }
+        time:
+          type: string
+          allOf: [{ $ref: "#/components/schemas/TimeOfDay" }]
+          nullable: true
+        remind_mode:
+          allOf: [{ $ref: "#/components/schemas/RemindMode" }]
+          default: default
+        remind_minutes:
+          type: integer
+          allOf: [{ $ref: "#/components/schemas/RemindMinutes" }]
+          nullable: true
+        tags:
+          type: array
+          items: { type: string }
+        note: { type: string }
+    RecurringPatch:
+      type: object
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        weekdays:
+          type: array
+          items: { type: integer, minimum: 1, maximum: 7 }
+        time:
+          type: string
+          allOf: [{ $ref: "#/components/schemas/TimeOfDay" }]
+          nullable: true
+        remind_mode: { $ref: "#/components/schemas/RemindMode" }
+        remind_minutes:
+          type: integer
+          allOf: [{ $ref: "#/components/schemas/RemindMinutes" }]
+          nullable: true
+        tags:
+          type: array
+          items: { type: string }
+        note: { type: string }
+    RecurringEntry:
+      type: object
+      required: [id, recurring_id, date, kind, seconds, comment, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        recurring_id: { type: string, format: uuid }
+        date: { type: string, format: date }
+        kind:
+          type: string
+          enum: [check, activity]
+          description: "`check` — отметка галочкой; `activity` — завершённое занятие"
+        activity_id: { type: string, format: uuid, nullable: true }
+        started_at: { type: string, format: date-time, nullable: true }
+        seconds: { type: integer, description: Для галочки 0 }
+        comment: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    RecurringDay:
+      type: object
+      required: [recurring, entries_count, seconds]
+      properties:
+        recurring: { $ref: "#/components/schemas/Recurring" }
+        entries_count: { type: integer, description: Подходов за день }
+        seconds: { type: integer, description: Время за день }
+        running: { type: boolean, description: Подход идёт прямо сейчас }
+
+    Activity:
+      type: object
+      required: [id, title, task_id, recurring_id, tags, state, total_seconds, segments, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        task_id: { type: string, format: uuid, nullable: true }
+        recurring_id: { type: string, format: uuid, nullable: true }
+        tags:
+          type: array
+          description: При создании наследуются от дела или регулярного дела
+          items: { type: string }
+        state: { $ref: "#/components/schemas/ActivityState" }
+        total_seconds:
+          type: integer
+          description: Сумма всех отрезков; для идущего — на момент `server_time`
+        segments_count: { type: integer }
+        last_comment:
+          type: string
+          nullable: true
+          description: Комментарий последнего отрезка
+        note_preview:
+          type: string
+          nullable: true
+          description: Первая строка заметки регулярного дела — для плашки «Сейчас»
+        paused_since:
+          type: string
+          format: date
+          nullable: true
+          description: День, с которого занятие стоит на паузе
+        segments:
+          type: array
+          items: { $ref: "#/components/schemas/Segment" }
+        finished_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    Segment:
+      type: object
+      required: [id, activity_id, started_at, ended_at, seconds, comment]
+      properties:
+        id: { type: string, format: uuid }
+        activity_id: { type: string, format: uuid }
+        started_at: { type: string, format: date-time }
+        ended_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: "`null` — отрезок идёт"
+        seconds: { type: integer }
+        comment: { type: string, nullable: true }
+    ActivityStart:
+      type: object
+      properties:
+        activity_id: { type: string, format: uuid }
+        task_id: { type: string, format: uuid }
+        recurring_id: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        tags:
+          type: array
+          description: Только вместе с `title`
+          items: { type: string }
+    StopInput:
+      type: object
+      properties:
+        comment:
+          type: string
+          nullable: true
+          description: Комментарий к отрезку, который закрывается. Позже его можно изменить через `PATCH /segments/{id}`.
+        ended_at:
+          type: string
+          format: date-time
+          description: Закончить задним числом; по умолчанию — сейчас
+    SegmentCreate:
+      type: object
+      required: [started_at, ended_at]
+      properties:
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+        comment: { type: string, nullable: true }
+    SegmentPatch:
+      type: object
+      properties:
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+        comment: { type: string, nullable: true }
+    SegmentChange:
+      type: object
+      required: [activity, trimmed]
+      properties:
+        activity: { $ref: "#/components/schemas/Activity" }
+        trimmed:
+          type: array
+          description: Отрезки других занятий, укороченные из-за пересечения
+          items: { $ref: "#/components/schemas/SegmentConflict" }
+    SegmentConflict:
+      type: object
+      required: [segment, activity_id, activity_title]
+      properties:
+        segment: { $ref: "#/components/schemas/Segment" }
+        activity_id: { type: string, format: uuid }
+        activity_title: { type: string }
+    SuggestionItem:
+      type: object
+      required: [kind, title, tags]
+      properties:
+        kind:
+          type: string
+          enum: [activity, task, recurring, history]
+          description: Что передавать в `/activities/start` — `activity_id`, `task_id`, `recurring_id` или `title`
+        id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Для `history` отсутствует
+        title: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        time:
+          type: string
+          allOf: [{ $ref: "#/components/schemas/TimeOfDay" }]
+          nullable: true
+        total_seconds: { type: integer, nullable: true }
+        last_comment: { type: string, nullable: true }
+        paused_since: { type: string, format: date, nullable: true }
+        last_used: { type: string, format: date, nullable: true }
+        typical_seconds:
+          type: integer
+          nullable: true
+          description: Обычная длительность для варианта из истории
+    ActivitySuggestions:
+      type: object
+      required: [paused, today, backlog, history]
+      properties:
+        paused:
+          type: array
+          items: { $ref: "#/components/schemas/SuggestionItem" }
+        today:
+          type: array
+          items: { $ref: "#/components/schemas/SuggestionItem" }
+        backlog:
+          type: array
+          items: { $ref: "#/components/schemas/SuggestionItem" }
+        history:
+          type: array
+          items: { $ref: "#/components/schemas/SuggestionItem" }
+
+    DayView:
+      type: object
+      required: [date, is_today, server_time, current, paused, timed, tasks, recurring, counts]
+      properties:
+        date: { type: string, format: date }
+        is_today: { type: boolean }
+        server_time: { type: string, format: date-time }
+        current:
+          type: object
+          allOf: [{ $ref: "#/components/schemas/Activity" }]
+          nullable: true
+          description: Идущее занятие; только для сегодняшнего дня
+        paused:
+          type: array
+          description: Занятия на паузе за любые дни; только для сегодняшнего дня
+          items: { $ref: "#/components/schemas/Activity" }
+        timed:
+          type: array
+          description: Дела со временем, по возрастанию времени
+          items: { $ref: "#/components/schemas/Task" }
+        tasks:
+          type: array
+          description: Дела на весь день, включая перенесённые
+          items: { $ref: "#/components/schemas/Task" }
+        recurring:
+          type: array
+          description: Регулярные дела, запланированные на этот день недели
+          items: { $ref: "#/components/schemas/RecurringDay" }
+        counts:
+          type: object
+          required: [total, shown]
+          properties:
+            total: { type: integer, description: Всего строк без фильтра }
+            shown: { type: integer, description: Строк с учётом фильтра по тегу }
+    TagStat:
+      type: object
+      required: [name, count]
+      properties:
+        name: { type: string }
+        count: { type: integer, description: Сколько дел и занятий с этим тегом }
+    TagTime:
+      type: object
+      required: [tag, seconds]
+      properties:
+        tag:
+          type: string
+          nullable: true
+          description: "`null` — занятия без тегов"
+        seconds: { type: integer }
+    JournalDay:
+      type: object
+      required: [date, total_seconds, by_tag, activities]
+      properties:
+        date: { type: string, format: date }
+        total_seconds: { type: integer }
+        by_tag:
+          type: array
+          description: Занятие с несколькими тегами учитывается в каждом, поэтому сумма может превышать `total_seconds`
+          items: { $ref: "#/components/schemas/TagTime" }
+        activities:
+          type: array
+          description: Занятия с отрезками, попавшими в этот день; `segments` содержит только отрезки дня
+          items: { $ref: "#/components/schemas/Activity" }
+    JournalWeek:
+      type: object
+      required: [from, to, total_seconds, days, by_tag]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        total_seconds: { type: integer }
+        days:
+          type: array
+          items:
+            type: object
+            required: [date, seconds]
+            properties:
+              date: { type: string, format: date }
+              seconds: { type: integer }
+        by_tag:
+          type: array
+          items: { $ref: "#/components/schemas/TagTime" }
